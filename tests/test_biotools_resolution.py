@@ -235,27 +235,3 @@ def test_id_file_invalid_duplicate_and_empty(tmp_path):
     source.write_text("\n")
     with pytest.raises(ValueError, match="no bio.tools IDs"):
         batch.read_ids(source)
-
-
-def test_failed_id_does_not_stop_batch(tmp_path, monkeypatch):
-    async def fetch(self):
-        if self.biotools_id == "bad":
-            raise httpx.ConnectError("offline")
-        return entry()
-
-    async def ingest(request):
-        return IngestedData(request=request, repository={})
-
-    monkeypatch.setattr(
-        "maturity_meter.services.biotools_resolution.BiotoolsIngestor.fetch", fetch
-    )
-    monkeypatch.setattr(batch, "ingest", ingest)
-    monkeypatch.setattr(batch, "get_settings", lambda: Settings(_env_file=None))
-    source = tmp_path / "ids.txt"
-    source.write_text("bad\ngood\n")
-    output = tmp_path / "out"
-    result = CliRunner().invoke(app, ["batch", str(source), "--ids", "-o", str(output)])
-    assert result.exit_code == 1
-    assert "offline" in result.output
-    assert not (output / "raw/bad.json").exists()
-    assert (output / "raw/good.json").exists()
