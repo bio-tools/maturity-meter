@@ -22,27 +22,19 @@ class BiotoolsResolutionError(ValueError):
     """A bio.tools entry could not be resolved into an evaluation request."""
 
 
-def _repository_candidate(url: str) -> str | None:
+def _identifier(value: str) -> str:
+    """The validated bio.tools ID, required."""
     try:
-        return repository_url(url)
-    except ValueError:
-        return None
-
-
-async def resolve_biotools(
-    identifier: str,
-    *,
-    dois: list[str] | None = None,
-    data: SuppliedData | None = None,
-) -> EvaluationRequest:
-    """Resolve the first supported repository and publication DOIs from bio.tools."""
-    try:
-        identifier = EvaluationRequest.normalize_biotools_id(identifier) or ""
+        identifier = EvaluationRequest.normalize_biotools_id(value) or ""
     except ValueError as error:
         raise BiotoolsResolutionError(str(error)) from error
     if not identifier:
         raise BiotoolsResolutionError("A bio.tools ID is required")
-    supplied = data or SuppliedData()
+    return identifier
+
+
+async def _entry(identifier: str, supplied: SuppliedData) -> dict[str, Any]:
+    """The supplied bio.tools entry, or else the one fetched from bio.tools."""
     try:
         entry = (
             supplied.biotools
@@ -55,7 +47,22 @@ async def resolve_biotools(
         ) from error
     if not isinstance(entry, dict):
         raise BiotoolsResolutionError(f"Invalid bio.tools entry for {identifier!r}")
+    return entry
 
+
+def _repository_candidate(url: str) -> str | None:
+    try:
+        return repository_url(url)
+    except ValueError:
+        return None
+
+
+def _repository(identifier: str, entry: dict[str, Any]) -> str:
+    """The first GitHub or GitLab repository root in the entry.
+
+    The homepage is checked first, then the links and downloads in their
+    listed order.
+    """
     candidates: list[Any] = [entry.get("homepage")]
     for field in ("link", "download"):
         links = entry.get(field) or []
@@ -79,71 +86,134 @@ async def resolve_biotools(
             f"No supported GitHub or GitLab repository root in bio.tools entry "
             f"{identifier!r}; provide a repository explicitly."
         )
+    return repository
 
+
+def _listed_doi(identifier: str, doi: Any) -> str:
+    """A DOI as listed in the entry, normalised."""
+    if not isinstance(doi, str):
+        raise BiotoolsResolutionError(f"Invalid DOI in bio.tools entry {identifier!r}")
+    try:
+        return normalize_doi(doi)
+    except ValueError as error:
+        raise BiotoolsResolutionError(
+            f"Invalid publication DOI in bio.tools entry {identifier!r}: {doi!r}"
+        ) from error
+
+
+async def _europe_pmc_doi(
+    identifier: str, pmid: Any, pmcid: Any
+) -> tuple[str, dict[str, Any]] | None:
+    """The DOI and Europe PMC record of a publication listed without a DOI.
+
+    None, with a warning, if Europe PMC has no such publication or no DOI
+    for it.
+    """
+    if (pmid and (not isinstance(pmid, str) or not re.fullmatch(r"\d+", pmid))) or (
+        pmcid and (not isinstance(pmcid, str) or not re.fullmatch(r"PMC\d+", pmcid))
+    ):
+        raise BiotoolsResolutionError(
+            f"Invalid publication identifier in bio.tools entry {identifier!r}"
+        )
+    try:
+        record = await EuropePMCIngestor(pmid=pmid, pmcid=pmcid).fetch()
+    except (httpx.HTTPError, EuropePMCNotFoundError) as error:
+        logger.warning(
+            "Could not resolve publication %s / %s in bio.tools entry %s: %s",
+            pmid,
+            pmcid,
+            identifier,
+            error,
+        )
+        return None
+    found_doi = record.get("doi")
+    if not isinstance(found_doi, str) or not found_doi:
+        logger.warning(
+            "Publication %s / %s in bio.tools entry %s has no DOI in Europe PMC",
+            pmid,
+            pmcid,
+            identifier,
+        )
+        return None
+    try:
+        return normalize_doi(found_doi), record
+    except ValueError as error:
+        logger.warning("Invalid DOI returned by Europe PMC: %s", error)
+        return None
+
+
+async def _publication_dois(
+    identifier: str, entry: dict[str, Any]
+) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    """The DOIs of the entry's publications, and the records looked up for them.
+
+    A publication listed with only a PMID or PMCID is looked up in Europe
+    PMC; the records of those lookups are returned by DOI.
+    """
     publications = entry.get("publication") or []
     if not isinstance(publications, list):
         raise BiotoolsResolutionError(
             f"Invalid publications in bio.tools entry {identifier!r}"
         )
-    publication_dois = []
-    pmc_records = dict(supplied.europe_pmc)
+    dois: list[str] = []
+    records: dict[str, dict[str, Any]] = {}
     for publication in publications:
         if not isinstance(publication, dict):
             raise BiotoolsResolutionError(
                 f"Invalid publication in bio.tools entry {identifier!r}"
             )
-        doi = publication.get("doi")
-        if doi:
-            if not isinstance(doi, str):
-                raise BiotoolsResolutionError(
-                    f"Invalid DOI in bio.tools entry {identifier!r}"
-                )
-            try:
-                publication_dois.append(normalize_doi(doi))
-            except ValueError as error:
-                raise BiotoolsResolutionError(
-                    f"Invalid publication DOI in bio.tools entry "
-                    f"{identifier!r}: {doi!r}"
-                ) from error
+        if publication.get("doi"):
+            dois.append(_listed_doi(identifier, publication["doi"]))
         elif publication.get("pmid") or publication.get("pmcid"):
-            pmid, pmcid = publication.get("pmid"), publication.get("pmcid")
-            if (
-                pmid and (not isinstance(pmid, str) or not re.fullmatch(r"\d+", pmid))
-            ) or (
-                pmcid
-                and (not isinstance(pmcid, str) or not re.fullmatch(r"PMC\d+", pmcid))
-            ):
-                raise BiotoolsResolutionError(
-                    f"Invalid publication identifier in bio.tools entry {identifier!r}"
-                )
-            try:
-                record = await EuropePMCIngestor(pmid=pmid, pmcid=pmcid).fetch()
-            except (httpx.HTTPError, EuropePMCNotFoundError) as error:
-                logger.warning(
-                    "Could not resolve publication %s / %s in bio.tools entry %s: %s",
-                    pmid,
-                    pmcid,
-                    identifier,
-                    error,
-                )
-                continue
-            found_doi = record.get("doi")
-            if not isinstance(found_doi, str) or not found_doi:
-                logger.warning(
-                    "Publication %s / %s in bio.tools entry %s "
-                    "has no DOI in Europe PMC",
-                    pmid,
-                    pmcid,
-                    identifier,
-                )
-                continue
-            try:
-                found_doi = normalize_doi(found_doi)
-            except ValueError as error:
-                logger.warning("Invalid DOI returned by Europe PMC: %s", error)
-                continue
-            publication_dois.append(found_doi)
-            pmc_records.setdefault(found_doi, record)
+            found = await _europe_pmc_doi(
+                identifier, publication.get("pmid"), publication.get("pmcid")
+            )
+            if found is not None:
+                doi, record = found
+                dois.append(doi)
+                records.setdefault(doi, record)
+    return dois, records
+
+
+async def resolve_biotools(
+    identifier: str,
+    *,
+    dois: list[str] | None = None,
+    data: SuppliedData | None = None,
+) -> EvaluationRequest:
+    """Resolve an evaluation request from a tool's bio.tools entry.
+
+    Parameters
+    ----------
+    identifier : str
+        bio.tools ID of the tool.
+    dois : list[str] | None, optional
+        Further DOIs, evaluated before the entry's publications.
+    data : SuppliedData | None, optional
+        Data already at hand; a bio.tools entry in it is used instead of
+        fetching one, and Europe PMC records in it are kept.
+
+    Returns
+    -------
+    EvaluationRequest
+        The request for the entry's first GitHub or GitLab repository root,
+        with the DOIs of its publications, and the entry and any Europe PMC
+        records looked up as supplied data.
+
+    Raises
+    ------
+    BiotoolsResolutionError
+        If the ID is invalid, the entry cannot be fetched or is malformed, or
+        it has no supported repository.
+    """
+    identifier = _identifier(identifier)
+    supplied = data or SuppliedData()
+    entry = await _entry(identifier, supplied)
+    repository = _repository(identifier, entry)
+    publication_dois, looked_up = await _publication_dois(identifier, entry)
+    pmc_records = dict(supplied.europe_pmc)
+    for doi, record in looked_up.items():
+        pmc_records.setdefault(doi, record)
     try:
         return EvaluationRequest(
             repository=repository,
