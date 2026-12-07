@@ -1,8 +1,9 @@
 """Resolve an evaluation request into one with a known repository.
 
-A request may name only a bio.tools ID; its repository and publication DOIs
-are then taken from the tool's bio.tools entry. Ingestion resolves every
-request this way first, so each interface supports ID-only requests.
+A request with a bio.tools ID is completed from the tool's bio.tools entry:
+its repository, if none is given, and its publications' DOIs, added to any
+given ones. Ingestion resolves every request this way first, so each
+interface treats repositories, IDs and DOIs alike.
 """
 
 import logging
@@ -60,8 +61,8 @@ def _repository_candidate(url: Any) -> str | None:
         return None
 
 
-def _repository(identifier: str, entry: dict[str, Any]) -> str:
-    """The first GitHub or GitLab repository root in the entry.
+def _repository(identifier: str, entry: dict[str, Any]) -> str | None:
+    """The first GitHub or GitLab repository root in the entry, if any.
 
     The homepage is checked first, then the links and downloads in their
     listed order. Only GitHub and recognisable GitLab hosts count (see
@@ -80,13 +81,7 @@ def _repository(identifier: str, entry: dict[str, Any]) -> str:
             for link in links
             if isinstance(link, dict)
         )
-    repository = next((c for c in candidates if c is not None), None)
-    if repository is None:
-        raise BiotoolsResolutionError(
-            f"No supported GitHub or GitLab repository root in bio.tools entry "
-            f"{identifier!r}; provide a repository explicitly."
-        )
-    return repository
+    return next((c for c in candidates if c is not None), None)
 
 
 def _listed_doi(identifier: str, doi: Any) -> str:
@@ -175,15 +170,77 @@ async def _publication_dois(
     return dois, records
 
 
-async def resolve_request(request: EvaluationRequest) -> ResolvedRequest:
-    """Make sure the repository of ``request`` is known.
+def _with_repository(
+    request: EvaluationRequest,
+    repository: str,
+    dois: list[str] | None = None,
+    data: SuppliedData | None = None,
+) -> ResolvedRequest:
+    """``request`` with its repository, and optionally other DOIs and data."""
+    return ResolvedRequest(
+        repository=repository,
+        dois=request.dois if dois is None else dois,
+        biotools_id=request.biotools_id,
+        data=request.data if data is None else data,
+    )
 
-    A request with a repository is returned as it is: only its own DOIs are
-    used. Without one, the tool's bio.tools entry (the supplied one, or else
-    fetched) gives the first GitHub or GitLab repository root, checking the
-    homepage, then the links and downloads in their listed order, and the
-    DOIs of its publications, after the request's own. Publications listed
-    with only a PMID or PMCID are looked up in Europe PMC.
+
+async def _from_entry(request: EvaluationRequest, identifier: str) -> ResolvedRequest:
+    """Complete ``request`` with the repository and DOIs of its bio.tools entry."""
+    supplied = request.data
+    entry = await _entry(identifier, supplied)
+    found = _repository(identifier, entry)
+    repository = request.repository
+    if repository is None:
+        if found is None:
+            raise BiotoolsResolutionError(
+                f"No supported GitHub or GitLab repository root in bio.tools entry "
+                f"{identifier!r}; provide a repository explicitly."
+            )
+        repository = found
+    elif found is not None and found.casefold() != repository.casefold():
+        # GitHub and GitLab paths are case-insensitive, hence casefold().
+        logger.warning(
+            f"bio.tools entry {identifier!r} points to {found}, not to the given "
+            f"repository {repository}; evaluating the given one."
+        )
+    publication_dois, looked_up = await _publication_dois(identifier, entry)
+    pmc_records = dict(supplied.europe_pmc)
+    for doi, record in looked_up.items():
+        pmc_records.setdefault(doi, record)
+    try:
+        return _with_repository(
+            request,
+            repository,
+            # Duplicates (in normalized form) are dropped by the request.
+            dois=[*request.dois, *publication_dois],
+            data=supplied.model_copy(
+                update={"biotools": entry, "europe_pmc": pmc_records}
+            ),
+        )
+    except ValidationError as error:
+        raise BiotoolsResolutionError(
+            f"Invalid bio.tools entry {identifier!r}: {error}"
+        ) from error
+
+
+async def resolve_request(request: EvaluationRequest) -> ResolvedRequest:
+    """Complete ``request`` with its bio.tools entry's repository and DOIs.
+
+    With a bio.tools ID, the tool's entry (the supplied one, or else fetched)
+    is read:
+
+    - Repository: the one given is used; without one, the entry's first
+      GitHub or GitLab repository root, checking the homepage, then the links
+      and downloads in their listed order. If both exist and differ, the
+      given one is used, with a warning.
+    - DOIs: the union of the given DOIs and those of the entry's publications
+      (in that order, without duplicates in normalized form). Publications
+      listed with only a PMID or PMCID are looked up in Europe PMC.
+
+    With a repository given, a bio.tools entry that cannot be fetched or read
+    only causes a warning, and the request's own DOIs are used. A request
+    without a bio.tools ID, or already resolved, is returned as it is.
 
     Parameters
     ----------
@@ -193,44 +250,26 @@ async def resolve_request(request: EvaluationRequest) -> ResolvedRequest:
     Returns
     -------
     ResolvedRequest
-        The request with its repository; when taken from bio.tools, the
-        entry and the Europe PMC records looked up are added to its supplied
-        data, so they are not fetched again.
+        The request with its repository and DOIs; the entry and the Europe
+        PMC records looked up are added to its supplied data, so they are not
+        fetched again.
 
     Raises
     ------
     BiotoolsResolutionError
-        If the entry cannot be fetched or is malformed, or it has no
-        supported repository.
+        Without a given repository: if the entry cannot be fetched or is
+        malformed, or it has no supported repository.
     """
     if isinstance(request, ResolvedRequest):
         return request
-    if request.repository is not None:
-        return ResolvedRequest(
-            repository=request.repository,
-            dois=request.dois,
-            biotools_id=request.biotools_id,
-            data=request.data,
-        )
-    # Without a repository, the request's validation requires an ID.
+    repository = request.repository
+    if request.biotools_id is None and repository is not None:
+        return _with_repository(request, repository)
     identifier = request.biotools_id or ""
-    supplied = request.data
-    entry = await _entry(identifier, supplied)
-    repository = _repository(identifier, entry)
-    publication_dois, looked_up = await _publication_dois(identifier, entry)
-    pmc_records = dict(supplied.europe_pmc)
-    for doi, record in looked_up.items():
-        pmc_records.setdefault(doi, record)
+    if repository is None:
+        return await _from_entry(request, identifier)
     try:
-        return ResolvedRequest(
-            repository=repository,
-            dois=[*request.dois, *publication_dois],
-            biotools_id=identifier,
-            data=supplied.model_copy(
-                update={"biotools": entry, "europe_pmc": pmc_records}
-            ),
-        )
-    except ValidationError as error:
-        raise BiotoolsResolutionError(
-            f"Invalid bio.tools entry {identifier!r}: {error}"
-        ) from error
+        return await _from_entry(request, identifier)
+    except BiotoolsResolutionError as error:
+        logger.warning(f"Using only the given DOIs: {error}")
+        return _with_repository(request, repository)

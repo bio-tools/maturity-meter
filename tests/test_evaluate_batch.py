@@ -35,6 +35,15 @@ def requests(monkeypatch):
         return IngestedData(request=request, repository={})
 
     monkeypatch.setattr(batch, "ingest", fake_ingest)
+
+    async def empty_entry(self):
+        return {}
+
+    # bio.tools has nothing to add (and is not contacted).
+    monkeypatch.setattr(
+        "maturity_meter.services.biotools_resolution.BiotoolsIngestor.fetch",
+        empty_entry,
+    )
     # No token: the batch then never checks GitHub's rate limit.
     monkeypatch.setattr(batch, "get_settings", lambda: Settings(_env_file=None))
     return seen

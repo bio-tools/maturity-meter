@@ -38,7 +38,10 @@ _BIOTOOLS_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
 
 def normalize_doi(value: str) -> str:
-    """Strip URL or ``doi:`` prefixes from a DOI and validate it.
+    """Strip URL or ``doi:`` prefixes from a DOI, validate and lower-case it.
+
+    DOIs are case-insensitive, so the same DOI in another case (common in
+    bio.tools entries) normalizes to the same string.
 
     Parameters
     ----------
@@ -48,7 +51,7 @@ def normalize_doi(value: str) -> str:
     Returns
     -------
     str
-        The bare ``10.xxxx/...`` DOI.
+        The bare, lower-case ``10.xxxx/...`` DOI.
 
     Raises
     ------
@@ -58,7 +61,7 @@ def normalize_doi(value: str) -> str:
     doi = _DOI_PREFIX_PATTERN.sub("", value.strip())
     if not _DOI_PATTERN.match(doi):
         raise ValueError(f"Invalid DOI: {value!r}")
-    return doi
+    return doi.lower()
 
 
 class SuppliedData(BaseModel):
@@ -178,7 +181,7 @@ class EvaluationRequest(BaseModel):
         Optional when ``biotools_id`` is given.
     dois : list[str]
         Optional DOIs of publications about the software. Normalized to the
-        bare ``10.xxxx/...`` form.
+        bare, lower-case ``10.xxxx/...`` form, without duplicates.
     biotools_id : str | None
         bio.tools identifier of the software; optional when ``repository`` is
         given.

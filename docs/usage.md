@@ -24,22 +24,30 @@ To evaluate a tool using only its bio.tools ID:
 poetry run maturity-meter evaluate --biotools-id example -o result.json
 ```
 
-The bio.tools API entry supplies the repository and publication DOIs. The first
-supported GitHub or GitLab repository root is selected, checking the homepage
-first, then links and downloads in their listed order. Since these links can
-point to any website, only `github.com` and hosts with `gitlab` in their name
-(`gitlab.com` and self-hosted instances such as `gitlab.example.org`) count;
-a repository elsewhere has to be given explicitly. Links to files, releases
-or other paths inside a repository are not treated as repository roots. If no
-supported repository is found, the evaluation fails with a message; provide
-the repository explicitly instead. The batch, the web API and the library
-resolve an ID-only request the same way. For publications with only a PMID or PMCID,
-Europe PMC is queried for a DOI; missing or failed lookups are logged and
-those publications cannot be added to the DOI-based pipeline. Additional
-`--doi` arguments are combined with the entry's DOIs in ID-only mode. When a
-repository is explicitly supplied, existing behavior is unchanged: only
-explicit `--doi` values are used. A bio.tools entry supplied via `--data` is
-reused instead of fetched again.
+Whenever a bio.tools ID is given, with or without a repository, the tool's
+bio.tools entry is read:
+
+- **Repository.** A repository you give is always used. Without one, the
+  entry's first supported repository root is used, checking the homepage
+  first, then links and downloads in their listed order. Since these links can
+  point to any website, only `github.com` and hosts with `gitlab` in their
+  name (`gitlab.com` and self-hosted instances such as `gitlab.example.org`)
+  count; links to files, releases or other paths inside a repository do not.
+  If you give a repository and the entry points to a different one, yours is
+  evaluated and a warning is logged.
+- **DOIs.** The union of the DOIs you give (`--doi`) and those of the entry's
+  publications, without duplicates. DOIs are compared in normalized form:
+  without a `doi:` or doi.org prefix, and lower-cased, since DOIs are
+  case-insensitive. For publications with only a PMID or PMCID, Europe PMC is
+  queried for a DOI; missing or failed lookups are logged and those
+  publications cannot be added to the DOI-based pipeline.
+
+Without a repository, an entry that cannot be fetched, or that has no
+supported repository, fails the evaluation with a message; give the
+repository explicitly instead. With a repository, such an entry only causes a
+warning, and your DOIs are used. A bio.tools entry supplied via `--data` is
+reused instead of fetched again. The batch, the web API and the library
+handle repositories, IDs and DOIs the same way.
 
 FAIR-Checker evaluates the repository URL via its official API, separately
 from resqui. The bundled resqui configuration runs RSFC, OEBFAIR, HowFairIs

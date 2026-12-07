@@ -136,7 +136,7 @@ def test_pmid_only_publications_use_europe_pmc_and_reuse_record(monkeypatch, cap
     assert "has no DOI in Europe PMC" in caplog.text
 
 
-def test_cli_id_only_and_existing_repository(monkeypatch):
+def test_cli_id_only_and_existing_repository(monkeypatch, caplog):
     resolved = []
 
     async def fetch(self):
@@ -160,8 +160,10 @@ def test_cli_id_only_and_existing_repository(monkeypatch):
         ["evaluate", "https://github.com/other/project", "--biotools-id", "example"],
     )
     assert result.exit_code == 0, result.output
+    # The given repository wins, with a warning; the entry's DOIs still count.
     assert resolved[-1].repository == "https://github.com/other/project"
-    assert resolved[-1].dois == []
+    assert resolved[-1].dois == ["10.1000/a", "10.1000/b"]
+    assert "points to https://github.com/example/project" in caplog.text
     missing = runner.invoke(app, ["evaluate"])
     assert missing.exit_code != 0
     assert "Provide a repository or a bio.tools ID" in missing.output
@@ -176,20 +178,50 @@ def test_request_needs_a_repository_or_an_id():
         ResolvedRequest(biotools_id="example")
 
 
-def test_request_with_a_repository_is_not_resolved_from_biotools(monkeypatch):
+def test_request_without_id_is_not_looked_up(monkeypatch):
     async def fetch(self):
-        pytest.fail("bio.tools should not be asked for the repository")
+        pytest.fail("bio.tools should not be asked without an ID")
+
+    monkeypatch.setattr(
+        "maturity_meter.services.biotools_resolution.BiotoolsIngestor.fetch", fetch
+    )
+    resolved = asyncio.run(
+        resolve_request(EvaluationRequest(repository="https://github.com/a/b"))
+    )
+    assert isinstance(resolved, ResolvedRequest)
+    assert resolved.repository == "https://github.com/a/b"
+    assert asyncio.run(resolve_request(resolved)) is resolved
+
+
+def test_given_and_entry_dois_are_united_in_normalized_form():
+    record = entry() | {"homepage": "https://github.com/a/b"}
+    request = EvaluationRequest(
+        repository="https://github.com/A/B",
+        biotools_id="example",
+        dois=["https://doi.org/10.1000/B", "10.1000/c"],
+        data=SuppliedData(biotools=record),
+    )
+    resolved = asyncio.run(resolve_request(request))
+    assert resolved.dois == ["10.1000/b", "10.1000/c", "10.1000/a"]
+    assert resolved.data.biotools == record
+
+
+def test_unreadable_entry_only_warns_with_a_given_repository(monkeypatch, caplog):
+    async def fetch(self):
+        raise httpx.ConnectError("offline")
 
     monkeypatch.setattr(
         "maturity_meter.services.biotools_resolution.BiotoolsIngestor.fetch", fetch
     )
     request = EvaluationRequest(
-        repository="https://github.com/a/b", biotools_id="example"
+        repository="https://github.com/a/b", biotools_id="example", dois=["10.1000/x"]
     )
     resolved = asyncio.run(resolve_request(request))
-    assert isinstance(resolved, ResolvedRequest)
     assert resolved.repository == "https://github.com/a/b"
-    assert asyncio.run(resolve_request(resolved)) is resolved
+    assert resolved.dois == ["10.1000/x"]
+    assert "Using only the given DOIs" in caplog.text and "offline" in caplog.text
+    with pytest.raises(BiotoolsResolutionError, match="offline"):
+        asyncio.run(resolve_request(EvaluationRequest(biotools_id="example")))
 
 
 def test_ingest_resolves_id_only_requests(monkeypatch):
@@ -265,7 +297,10 @@ def test_batch_ids_resolve_and_resume(tmp_path, monkeypatch):
 
     async def ingest(request):
         requests.append(request)
-        return IngestedData(request=request, repository={})
+        # Like real ingestion, keep the entry resolution supplied.
+        return IngestedData(
+            request=request, repository={}, biotools=request.data.biotools
+        )
 
     monkeypatch.setattr(batch, "ingest", ingest)
     monkeypatch.setattr(batch, "get_settings", lambda: Settings(_env_file=None))
