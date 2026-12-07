@@ -14,6 +14,7 @@ import typer
 from pydantic import ValidationError
 
 from maturity_meter.models import EvaluationRequest
+from maturity_meter.services.biotools_resolution import BiotoolsResolutionError
 from maturity_meter.services.ingestion import RepositoryFetchError, ingest
 from maturity_meter.services.processing import score
 
@@ -28,7 +29,7 @@ def run(
     Parameters
     ----------
     request : EvaluationRequest
-        Repository and optional publication/bio.tools identifiers.
+        Repository and/or bio.tools ID, and optional DOIs and supplied data.
     output : pathlib.Path, optional
         File to also save the result to, as JSON.
     save_data : pathlib.Path, optional
@@ -52,8 +53,9 @@ def run(
 
 def command(
     repository: Annotated[
-        str, typer.Argument(help="URL of a GitHub or GitLab (any instance) repository.")
-    ],
+        str | None,
+        typer.Argument(help="Repository URL; optional when --biotools-id is given."),
+    ] = None,
     doi: Annotated[
         list[str] | None,
         typer.Option("--doi", help="DOI of a related publication (repeatable)."),
@@ -100,10 +102,10 @@ def command(
             biotools_id=biotools_id,
             data=json.loads(data.read_text()) if data else {},
         )
-    except (ValidationError, json.JSONDecodeError) as error:
+    except (ValidationError, json.JSONDecodeError, OSError) as error:
         raise typer.BadParameter(str(error)) from error
     try:
         typer.echo(run(request, output, save_data))
-    except RepositoryFetchError as error:
+    except (RepositoryFetchError, BiotoolsResolutionError) as error:
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(code=1) from error

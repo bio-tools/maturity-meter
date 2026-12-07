@@ -29,10 +29,13 @@ class RSEcIngestor(Ingestor):
     ----------
     biotools_id : str
         The bio.tools identifier of the tool (RSEc folders use it, lowercased).
+    github_token : str | None, optional
+        GitHub token, since RSEc is read through the GitHub API.
     """
 
-    def __init__(self, biotools_id: str):
+    def __init__(self, biotools_id: str, *, github_token: str | None = None):
         self.biotools_id = biotools_id.lower()
+        self.github_token = github_token
 
     async def fetch(self) -> dict[str, Any]:
         """
@@ -52,7 +55,9 @@ class RSEcIngestor(Ingestor):
         """
         url = f"{RSEC_CONTENTS_URL}/{self.biotools_id}"
         entries = await get_json(
-            url, headers=get_github_headers(), timeout=HTTP_TIMEOUT_SECONDS
+            url,
+            headers=get_github_headers(self.github_token),
+            timeout=HTTP_TIMEOUT_SECONDS,
         )
         files = [e["name"] for e in entries if e.get("type") == "file"]
         logger.info(f"Ingested {len(files)} RSEc files for {self.biotools_id}")

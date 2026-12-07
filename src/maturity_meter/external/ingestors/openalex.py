@@ -9,7 +9,6 @@ from typing import Any
 
 import httpx
 
-from maturity_meter.config import get_settings
 from maturity_meter.external.http import get_json_optional
 from maturity_meter.external.protocols import Ingestor
 
@@ -27,15 +26,16 @@ class OpenAlexIngestor(Ingestor):
     ----------
     dois : list[str]
         Bare DOIs (e.g. ``"10.1021/acs.jproteome.2c00457"``).
+    api_key : str | None, optional
+        OpenAlex API key, for a higher rate limit.
     """
 
-    def __init__(self, dois: list[str]):
+    def __init__(self, dois: list[str], *, api_key: str | None = None):
         self.dois = dois
+        self.api_key = api_key
 
-    @staticmethod
-    def _params() -> dict[str, str]:
-        api_key = get_settings().openalex_api_key
-        return {"api_key": api_key.get_secret_value()} if api_key else {}
+    def _params(self) -> dict[str, str]:
+        return {"api_key": self.api_key} if self.api_key else {}
 
     async def _fetch_single(self, doi: str) -> tuple[str, dict[str, Any] | None]:
         """Fetch one work by DOI; missing or failing works map to None."""

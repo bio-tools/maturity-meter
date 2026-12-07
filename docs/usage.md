@@ -18,6 +18,37 @@ The result is printed as JSON. `-o result.json` also saves it, and
 `--data data.json`. Missing or null sources, including FAIR-Checker in older
 files, are fetched again.
 
+To evaluate a tool using only its bio.tools ID:
+
+```bash
+poetry run maturity-meter evaluate --biotools-id example -o result.json
+```
+
+Whenever a bio.tools ID is given, with or without a repository, the tool's
+bio.tools entry is read:
+
+- **Repository.** A repository you give is always used. Without one, the
+  entry's first supported repository root is used, checking the homepage
+  first, then links and downloads in their listed order. Since these links can
+  point to any website, only `github.com` and hosts with `gitlab` in their
+  name (`gitlab.com` and self-hosted instances such as `gitlab.example.org`)
+  count; links to files, releases or other paths inside a repository do not.
+  If you give a repository and the entry points to a different one, yours is
+  evaluated and a warning is logged.
+- **DOIs.** The union of the DOIs you give (`--doi`) and those of the entry's
+  publications, without duplicates. DOIs are compared in normalized form:
+  without a `doi:` or doi.org prefix, and lower-cased, since DOIs are
+  case-insensitive. For publications with only a PMID or PMCID, Europe PMC is
+  queried for a DOI; missing or failed lookups are logged and those
+  publications cannot be added to the DOI-based pipeline.
+
+Without a repository, an entry that cannot be fetched, or that has no
+supported repository, fails the evaluation with a message; give the
+repository explicitly instead. With a repository, such an entry only causes a
+warning, and your DOIs are used. A bio.tools entry supplied via `--data` is
+reused instead of fetched again. The batch, the web API and the library
+handle repositories, IDs and DOIs the same way.
+
 FAIR-Checker evaluates the repository URL via its official API, separately
 from resqui. The bundled resqui configuration runs RSFC, OEBFAIR, HowFairIs
 and OpenSSF Scorecard checks corresponding to the
@@ -37,20 +68,46 @@ so use a new output directory to collect newly configured checks.
 
 ## Batch evaluation from CSV
 
-Evaluate every tool in a CSV with `biotoolsID`, `homepage` (repository URL)
-and `dois` columns. Multiple DOIs are comma-separated.
+Evaluate every tool in a CSV with a `biotoolsID` column and optional
+`homepage` (repository URL) and `dois` (comma-separated) columns. Any
+combination works: the bio.tools ID is required, since it names the tool's
+files; a blank or missing homepage is resolved from bio.tools, and DOIs are
+combined with the entry's, as for a single evaluation (see above). Homepages
+follow the same rules as repositories found in bio.tools entries, and IDs
+and DOIs are validated as for `evaluate`.
+
+Lizard's complexity and duplicate-code scans run sequentially in separate
+subprocesses for each tool. Each scan has a 300-second timeout and, on Linux,
+a 2,048 MiB address-space limit. Override these in `.env` with
+`MATURITY_METER_LIZARD_TIMEOUT_SECONDS` and `MATURITY_METER_LIZARD_MEMORY_MIB`.
+If the complexity scan fails, the evaluation continues without code metrics.
+If only the duplicate-code scan fails, the complexity metrics are kept.
 
 ```bash
 maturity-meter batch "results/bio.tools entries - github_gitlab_tools_with_publications.csv" \
   --output-dir results/batch
 ```
 
+Alternatively, put one bio.tools ID per line in a UTF-8 text file and run:
+
+```bash
+maturity-meter batch ids.txt --ids --output-dir results/batch-ids
+```
+
+Each line is treated as a CSV row with only a bio.tools ID. Blank lines are
+ignored; invalid IDs, and IDs repeated in the file (in any case), are reported
+as errors, as in a CSV.
+Output files are named after the bio.tools ID. A dry run validates
+the IDs without contacting bio.tools, so repository resolution happens only
+during evaluation. On resume, saved raw data is scored without another lookup;
+`--fill-missing` reuses its saved request and entry.
+
 Add `--dry-run` to list and validate entries, and what would be done for
 each (fetch, or score saved data), without evaluating or creating output.
 Each tool's ingested data is saved in `results/batch/raw/` as soon as it is
 fetched, and its scored result (as `evaluate` prints it) in
-`results/batch/results/`, both with the CSV row number and bio.tools ID in the
-filename. A tool that already has a data file is **not fetched again**: its
+`results/batch/results/`, both named `<bio.tools ID>.json`. A tool that already
+has a data file is **not fetched again**: its
 saved data is scored straight away (`SCORED` in the output), so an interrupted
 batch continues where it stopped, and re-running a batch after the scoring
 changed re-scores every tool in seconds. Results are always rewritten; data
@@ -61,6 +118,10 @@ mistaken for a completed run. Use a separate output directory for each CSV.
 Each tool's log is written to `results/batch/logs/`, named like its data file;
 the terminal shows one line per tool as it starts and finishes, and a summary
 of the tools fetched and scored from saved data.
+
+Existing numbered data files from older runs are also recognized. If multiple
+saved files match an ID, the tool is reported as an error rather than choosing
+one or overwriting data. Repeated IDs in a batch are rejected.
 
 Several tools are evaluated at once (`--jobs`, or `MATURITY_METER_BATCH_JOBS`;
 4 by default), so the quick,
@@ -225,8 +286,7 @@ processes, statuses and evidence are retained together as a JSON list in one
 comparison cell.
 
 Publication metrics retain their DOI (or PMID) so that distinct works are not
-combined. OpenEBench list entries without a DOI or year are identified by their
-position, which may not represent the same item across different records.
+combined.
 
 ## Metric statistics PDF
 
@@ -340,94 +400,6 @@ for clones and tool environments, so insufficient space can prevent an
 assessment. Existing batch data files are skipped,
 so use a new output directory to collect newly configured checks.
 
-## Batch evaluation from CSV
-
-Evaluate every tool in a CSV with `biotoolsID`, `homepage` (repository URL)
-and `dois` columns. Multiple DOIs are comma-separated.
-
-```bash
-maturity-meter batch "results/bio.tools entries - github_gitlab_tools_with_publications.csv" \
-  --output-dir results/batch
-```
-
-Add `--dry-run` to list and validate entries, and what would be done for
-each (fetch, or score saved data), without evaluating or creating output.
-Each tool's ingested data is saved in `results/batch/raw/` as soon as it is
-fetched, and its scored result (as `evaluate` prints it) in
-`results/batch/results/`, both with the CSV row number and bio.tools ID in the
-filename. A tool that already has a data file is **not fetched again**: its
-saved data is scored straight away (`SCORED` in the output), so an interrupted
-batch continues where it stopped, and re-running a batch after the scoring
-changed re-scores every tool in seconds. Results are always rewritten; data
-files are never overwritten. Add `--fill-missing` to fetch the sources missing
-from saved data instead (e.g. after a source was down): the saved sources are
-kept and the data file is updated. Failed evaluations leave no new files to be
-mistaken for a completed run. Use a separate output directory for each CSV.
-Each tool's log is written to `results/batch/logs/`, named like its data file;
-the terminal shows one line per tool as it starts and finishes, and a summary
-of the tools fetched and scored from saved data.
-
-Several tools are evaluated at once (`--jobs`, or `MATURITY_METER_BATCH_JOBS`;
-4 by default), so the quick,
-network-bound sources of some tools overlap with the slow Docker checks of
-others. The resqui checks of all tools share one limit on resqui processes:
-`MATURITY_METER_RESQUI_PARALLEL`, by default one per configured plugin. Raise
-`--jobs` (or `MATURITY_METER_BATCH_JOBS`) to keep Docker busy; lower `MATURITY_METER_RESQUI_PARALLEL` if Docker
-runs short of memory or CPU. Requests to the public FAIR-Checker service are
-sent one at a time, since simultaneous requests can mix up its results. With a
-GitHub token, the batch checks GitHub's
-rate limit before each GitHub tool and waits for the reset when fewer than 500
-requests are left, instead of letting sources fail; without a token, most
-GitHub tools will lack data.
-
-GitHub links to releases, files or other paths inside a repository are skipped
-rather than assuming their enclosing repository is the correct one. Invalid or
-unsupported URLs and failed evaluations are reported, processing continues,
-and the command returns a nonzero exit status if any errors occurred. GitLab
-subgroup repository paths are supported. Individual evaluations may take
-several minutes and require network access and Docker.
-
-Create a spreadsheet from completed raw results with:
-
-```bash
-python scripts/metrics_report.py results/batch/raw/*.json -o results/batch/metrics.ods
-```
-
-## Comparing reported metrics
-
-From a source checkout, create a LibreOffice Calc OpenDocument spreadsheet from one or more
-saved ingestion files:
-
-```bash
-python scripts/metrics_report.py tool-a.json tool-b.json -o metrics.ods
-```
-
-The spreadsheet contains a metric-details sheet (metric name, source, identifier,
-expected range, short description and category), and a comparison sheet with tools as rows
-and source-qualified metric names as columns. A blank cell means that the value
-is unavailable; a blank range means it is not specified. Most values are copied
-from sources; the Compatibility presence indicators described above are derived.
-Numeric and Boolean values remain typed spreadsheet cells; text
-values remain text. The comparison sheet may require horizontal scrolling.
-
-The report includes Lizard code metrics, resqui check outputs, GitHub/GitLab
-stars, forks, open-issue and branch-protection fields, the scalar measurements
-in the OpenEBench metrics record, bio.tools publication citation counts, and
-OpenAlex citation counts and FWCI and Europe PMC citation counts and
-open-access fields. Direct FAIR-Checker scores are reported separately from
-legacy resqui FAIRChecker outputs. It does not treat arbitrary repository
-metadata as metrics.
-For publication metrics, each source and metric has one column per tool. Its
-cell contains a JSON list of reported values with DOI or PMID when available;
-OpenEBench publication results also retain list positions and any year or title.
-No values are summed or averaged. Other OpenEBench list entries without a DOI or
-year are identified by their position, which may not represent the same item
-across different records. Generic descriptions identify the reported field when
-no more specific definition is available.
-If a source reports multiple checks for the same indicator, their outputs,
-processes, statuses and evidence are retained together as a JSON list in one
-comparison cell.
-
 ## Web API
 
 ```bash
@@ -440,7 +412,10 @@ poetry run maturity-meter-serve
 {"repository": "https://github.com/owner/repo", "dois": [], "biotools_id": null}
 ```
 
-Only `repository` is required. Each dimension reports its score (`value`),
+Either `repository` or `biotools_id` is required; with only `biotools_id`,
+the repository and DOIs are taken from the bio.tools entry as for the command
+line, and an entry without a supported repository is answered with HTTP 422.
+Each dimension reports its score (`value`),
 its `coverage` (the share of its metrics that could be assessed, 0 to 1) and
 its metrics.
 
@@ -461,6 +436,9 @@ from maturity_meter import EvaluationRequest, evaluate_maturity
 
 request = EvaluationRequest(repository="https://github.com/owner/repo")
 result = asyncio.run(evaluate_maturity(request))
+
+# Or from a bio.tools ID alone: the repository and DOIs come from its entry.
+result = asyncio.run(evaluate_maturity(EvaluationRequest(biotools_id="example")))
 ```
 
 ## Supplying data you already have

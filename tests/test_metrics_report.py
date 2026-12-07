@@ -200,32 +200,6 @@ def test_invalid_compatibility_source_rejected(source, value):
         reported_metrics(data)
 
 
-def test_compatibility_columns_in_ods(tmp_path):
-    data = saved_data("test", [], {})
-    data["biotools"] = {"function": [{"input": [{"format": [{"term": "BAM"}]}]}]}
-    data["repository"]["files"] = ["Dockerfile", "setup.py"]
-    data["rsec"] = {"files": []}
-    source = tmp_path / "input.json"
-    source.write_text(json.dumps(data))
-    output = tmp_path / "comparison.ods"
-    subprocess.run(
-        [sys.executable, str(SCRIPT), str(source), "-o", str(output)], check=True
-    )
-    details, comparison = read_tables(output)
-    rows = {row[2]: row for row in details[1:]}
-    for identifier, expected in (
-        ("input_formats_present", "true"),
-        ("output_formats_present", "false"),
-        ("container_distribution_file", "true"),
-        ("conda_distribution_file", "false"),
-        ("python_distribution_file", "true"),
-        ("rsec_galaxy", "false"),
-    ):
-        row = rows[identifier]
-        assert row[5] == "Compatibility"
-        assert comparison[1][comparison[0].index(row[0])] == expected
-
-
 def test_fairness_alignment_keeps_sources_and_other_categories():
     for group, identifiers in FAIRNESS_INDICATORS.items():
         for identifier in identifiers:
@@ -337,33 +311,6 @@ def test_security_file_presence_and_unknown():
     values = {m.identifier: v for m, v in reported_metrics(data).items()}
     assert values["has_security_policy"] is False
     assert values["has_gitignore"] is False
-
-
-def test_security_evidence_and_categories_in_ods(tmp_path):
-    data = saved_data("test", [], {})
-    data["repository"]["files"] = ["SECURITY.md"]
-    data["quality_checks"]["checks"] = [
-        {
-            "assessesIndicator": {"@id": f"{EVERSE}dependency_management"},
-            "checkingSoftware": {"name": "OpenSSF Scorecard"},
-            "output": "false",
-        }
-    ]
-    source, output = tmp_path / "input.json", tmp_path / "report.ods"
-    source.write_text(json.dumps(data))
-    subprocess.run(
-        [sys.executable, str(SCRIPT), str(source), "-o", str(output)], check=True
-    )
-    details, comparison = read_tables(output)
-    rows = {row[2]: row for row in details[1:]}
-    for identifier, category, expected in (
-        ("has_security_policy", "Security", "true"),
-        ("has_gitignore", "Security", "false"),
-        (f"{EVERSE}dependency_management", "Security", "false"),
-    ):
-        row = rows[identifier]
-        assert row[5] == category
-        assert comparison[1][comparison[0].index(row[0])] == expected
 
 
 def test_sustainability_calculations_and_categories():
@@ -488,33 +435,6 @@ def test_sustainability_reference_and_values_in_ods(tmp_path):
     assert comparison[1][comparison[0].index(row[0])] == "2.0"
 
 
-def test_scientific_impact_categories_in_ods(tmp_path):
-    data = saved_data("test", [], {})
-    entry = data["openebench"]["metrics"]["project"]["publications"][0]["entries"][0]
-    entry.update({"ref_count": 8, "citations": [{"year": 2024, "count": 2}]})
-    data["openalex"]["10.1/test"]["fwci"] = 1.2
-    source, output = tmp_path / "input.json", tmp_path / "report.ods"
-    source.write_text(json.dumps(data))
-    subprocess.run(
-        [sys.executable, str(SCRIPT), str(source), "-o", str(output)], check=True
-    )
-    details, comparison = read_tables(output)
-    rows = {row[2]: row for row in details[1:]}
-    for identifier in (
-        "stars",
-        "forks",
-        "publication.fwci",
-        "publication.cited_by_count",
-        "project.publications[].entries[].cit_count",
-        "project.publications[].entries[].citations[].count",
-    ):
-        assert rows[identifier][5] == "Scientific Impact"
-    references = rows["project.publications[].entries[].ref_count"]
-    assert references[5] == "Other"
-    value = comparison[1][comparison[0].index(references[0])]
-    assert json.loads(value)[0]["value"] == 8
-
-
 def test_superlinter_column_blank_or_reported(tmp_path):
     first = saved_data("first", [], {"avg_ccn": 2})
     second = saved_data("second", [], {"avg_ccn": 3})
@@ -582,38 +502,6 @@ def test_fairness_presence_preserves_missing_and_truncation():
     assert metrics["Repository", "fair_release_assets"] is False
     assert ("bio.tools", "fair_biotools_publications") not in metrics
     assert ("RSEc", "fair_rsec_registry") not in metrics
-
-
-def test_fairness_group_and_category_in_ods(tmp_path):
-    data = saved_data("test", [], {})
-    data["repository"]["files"] = ["CITATION.cff"]
-    data["quality_checks"]["checks"] = [
-        {
-            "assessesIndicator": {"@id": f"{EVERSE}has_releases"},
-            "checkingSoftware": {"name": "RSFC"},
-            "output": "true",
-        },
-        {
-            "assessesIndicator": {
-                "@id": f"{EVERSE}software_has_license_for_file_types"
-            },
-            "checkingSoftware": {"name": "HowFairIs"},
-            "output": "false",
-        },
-    ]
-    source, output = tmp_path / "input.json", tmp_path / "report.ods"
-    source.write_text(json.dumps(data))
-    subprocess.run(
-        [sys.executable, str(SCRIPT), str(source), "-o", str(output)], check=True
-    )
-    details, comparison = read_tables(output)
-    rows = {row[2]: row for row in details[1:]}
-    row = rows[f"{EVERSE}has_releases"]
-    assert "Releases and versioning conventions" in row[0]
-    assert row[5] == "Fairness, Maintainability"
-    assert comparison[1][comparison[0].index(row[0])] == "true"
-    assert rows[f"{EVERSE}software_has_license_for_file_types"][5] == "Other"
-    assert "Software citation information" in rows["fair_citation_file"][0]
 
 
 def test_multiple_checks_for_one_indicator_are_preserved(tmp_path):

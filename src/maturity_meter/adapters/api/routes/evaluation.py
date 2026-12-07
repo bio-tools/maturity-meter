@@ -10,6 +10,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Response
 
 from maturity_meter.models import EvaluationRequest
+from maturity_meter.services.biotools_resolution import BiotoolsResolutionError
 from maturity_meter.services.ingestion import RepositoryFetchError
 from maturity_meter.services.processing import MaturityResult, evaluate_maturity
 from maturity_meter.services.radial_mosaic import render_svg
@@ -25,19 +26,23 @@ _STATUS_BY_REASON = {
     "unreachable": 502,
 }
 _FETCH_ERRORS: dict[int | str, dict[str, Any]] = {
-    status: {"description": "Repository could not be fetched"}
+    status: {"description": "Repository could not be found or fetched"}
     for status in (403, 404, 422, 429, 502)
 }
 
 
 async def _evaluate(request: EvaluationRequest) -> MaturityResult:
-    """Evaluate, turning repository fetch failures into HTTP errors."""
+    """Evaluate, turning repository and bio.tools failures into HTTP errors."""
     try:
         return await evaluate_maturity(request)
     except RepositoryFetchError as error:
         raise HTTPException(
             status_code=_STATUS_BY_REASON[error.reason], detail=str(error)
         ) from error
+    except BiotoolsResolutionError as error:
+        # No usable repository in the bio.tools entry: the request cannot be
+        # evaluated as given.
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.post("/evaluate", response_model=MaturityResult, responses=_FETCH_ERRORS)
@@ -47,7 +52,7 @@ async def evaluate(request: EvaluationRequest) -> MaturityResult:
     Parameters
     ----------
     request : EvaluationRequest
-        Repository and optional publication/bio.tools identifiers.
+        Repository and/or bio.tools ID, and optional DOIs and supplied data.
 
     Returns
     -------
@@ -76,7 +81,7 @@ async def evaluate_mosaic(
     Parameters
     ----------
     request : EvaluationRequest
-        Repository and optional publication/bio.tools identifiers.
+        Repository and/or bio.tools ID, and optional DOIs and supplied data.
     per : {"dimension", "metric"}, default="dimension"
         One ray per dimension or per metric.
 

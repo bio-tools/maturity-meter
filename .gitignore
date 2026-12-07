@@ -28,3 +28,6 @@ docs/lineage/
 docs/overview.md
 results/
 node_modules/
+
+# 
+.session-scratch/

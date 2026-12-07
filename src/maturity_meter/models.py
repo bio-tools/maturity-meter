@@ -38,7 +38,10 @@ _BIOTOOLS_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
 
 def normalize_doi(value: str) -> str:
-    """Strip URL or ``doi:`` prefixes from a DOI and validate it.
+    """Strip URL or ``doi:`` prefixes from a DOI, validate and lower-case it.
+
+    DOIs are case-insensitive, so the same DOI in another case (common in
+    bio.tools entries) normalizes to the same string.
 
     Parameters
     ----------
@@ -48,7 +51,7 @@ def normalize_doi(value: str) -> str:
     Returns
     -------
     str
-        The bare ``10.xxxx/...`` DOI.
+        The bare, lower-case ``10.xxxx/...`` DOI.
 
     Raises
     ------
@@ -58,7 +61,7 @@ def normalize_doi(value: str) -> str:
     doi = _DOI_PREFIX_PATTERN.sub("", value.strip())
     if not _DOI_PATTERN.match(doi):
         raise ValueError(f"Invalid DOI: {value!r}")
-    return doi
+    return doi.lower()
 
 
 class SuppliedData(BaseModel):
@@ -135,21 +138,53 @@ class SuppliedData(BaseModel):
         return {normalize_doi(doi): record for doi, record in value.items()}
 
 
+def _normalize_repository(value: str) -> str:
+    """Validate a repository URL and return its canonical ``https`` form."""
+    parsed = urlparse(value.strip())
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    if parsed.scheme not in ("http", "https") or not host:
+        raise ValueError("Repository must be an http(s) URL")
+    if parsed.username or parsed.password or parsed.port:
+        raise ValueError("Repository URL must not contain credentials or a port")
+    try:
+        ipaddress.ip_address(host)
+        is_ip = True
+    except ValueError:
+        is_ip = False
+    if (
+        is_ip
+        or "." not in host
+        or host.endswith(_INTERNAL_SUFFIXES)
+        or not _HOSTNAME_PATTERN.match(host)
+    ):
+        raise ValueError("Repository host must be a public hostname")
+    path = parsed.path.strip("/").removesuffix(".git")
+    if len(path.split("/")) < 2 or not all(path.split("/")):
+        raise ValueError("Repository URL must include an owner and a repository")
+    return f"https://{host}/{path}"
+
+
 class EvaluationRequest(BaseModel):
-    """What to evaluate.
+    """What to evaluate: a repository, a bio.tools ID, or both.
+
+    Without a repository, the repository and the publications' DOIs are taken
+    from the tool's bio.tools entry when the request is evaluated (see
+    :func:`~maturity_meter.services.biotools_resolution.resolve_request`).
 
     Parameters
     ----------
-    repository : str
+    repository : str | None
         URL of a GitHub repository or of a repository on any GitLab instance
         (``github.com`` is GitHub; every other host is treated as GitLab).
         Normalized to
         ``https://<host>/<path>`` without a ``.git`` suffix or trailing slash.
+        Optional when ``biotools_id`` is given.
     dois : list[str]
         Optional DOIs of publications about the software. Normalized to the
-        bare ``10.xxxx/...`` form.
+        bare, lower-case ``10.xxxx/...`` form, without duplicates.
     biotools_id : str | None
-        Optional bio.tools identifier of the software.
+        bio.tools identifier of the software; optional when ``repository`` is
+        given.
     data : SuppliedData
         Optional already-fetched data for any subset of sources; see
         :class:`SuppliedData`. Everything not supplied is fetched.
@@ -157,25 +192,25 @@ class EvaluationRequest(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    repository: str
+    repository: str | None = None
     dois: list[str] = Field(default_factory=list)
     biotools_id: str | None = None
     data: SuppliedData = Field(default_factory=SuppliedData)
 
     @field_validator("repository")
     @classmethod
-    def normalize_repository(cls, value: str) -> str:
+    def normalize_repository(cls, value: str | None) -> str | None:
         """Validate and canonicalize a repository URL.
 
         Parameters
         ----------
-        value : str
-            Repository URL as supplied by the user.
+        value : str | None
+            Repository URL as supplied by the user, if any.
 
         Returns
         -------
-        str
-            Canonical ``https`` repository URL.
+        str | None
+            Canonical ``https`` repository URL, or None without one.
 
         Raises
         ------
@@ -183,28 +218,7 @@ class EvaluationRequest(BaseModel):
             If the host is not a public hostname or the path is not
             ``owner/repo``.
         """
-        parsed = urlparse(value.strip())
-        host = (parsed.hostname or "").lower().removeprefix("www.")
-        if parsed.scheme not in ("http", "https") or not host:
-            raise ValueError("Repository must be an http(s) URL")
-        if parsed.username or parsed.password or parsed.port:
-            raise ValueError("Repository URL must not contain credentials or a port")
-        try:
-            ipaddress.ip_address(host)
-            is_ip = True
-        except ValueError:
-            is_ip = False
-        if (
-            is_ip
-            or "." not in host
-            or host.endswith(_INTERNAL_SUFFIXES)
-            or not _HOSTNAME_PATTERN.match(host)
-        ):
-            raise ValueError("Repository host must be a public hostname")
-        path = parsed.path.strip("/").removesuffix(".git")
-        if len(path.split("/")) < 2 or not all(path.split("/")):
-            raise ValueError("Repository URL must include an owner and a repository")
-        return f"https://{host}/{path}"
+        return None if value is None else _normalize_repository(value)
 
     @field_validator("dois")
     @classmethod
@@ -255,10 +269,45 @@ class EvaluationRequest(BaseModel):
             raise ValueError(f"Invalid bio.tools ID: {value!r}")
         return value
 
+    @model_validator(mode="after")
+    def require_repository_or_biotools_id(self) -> "EvaluationRequest":
+        """Require something to evaluate.
+
+        Returns
+        -------
+        EvaluationRequest
+            The request, unchanged.
+
+        Raises
+        ------
+        ValueError
+            If neither a repository nor a bio.tools ID is given.
+        """
+        if self.repository is None and self.biotools_id is None:
+            raise ValueError("Provide a repository or a bio.tools ID")
+        return self
+
     @property
     def host(self) -> str:
-        """Hosting platform domain, e.g. ``github.com``."""
-        return urlparse(self.repository).hostname or ""
+        """Hosting platform domain, e.g. ``github.com``; empty without one."""
+        return urlparse(self.repository or "").hostname or ""
+
+
+class ResolvedRequest(EvaluationRequest):
+    """A request whose repository is known, as ingestion needs it.
+
+    Made from an :class:`EvaluationRequest` by
+    :func:`~maturity_meter.services.biotools_resolution.resolve_request`.
+
+    Parameters
+    ----------
+    repository : str
+        URL of the repository, normalized as in :class:`EvaluationRequest`.
+    dois, biotools_id, data
+        As in :class:`EvaluationRequest`.
+    """
+
+    repository: str
 
     @property
     def repo_path(self) -> str:
@@ -276,6 +325,77 @@ class EvaluationRequest(BaseModel):
         return self.repo_path.rsplit("/", 1)[1]
 
 
+class NotRepositoryRootError(ValueError):
+    """The URL points inside a repository (e.g. its releases), not to its root."""
+
+
+def repository_root(url: str) -> str:
+    """Validate that ``url`` is the root of a repository, and canonicalize it.
+
+    The URL must be a valid repository URL (see :class:`EvaluationRequest`)
+    and point to the repository itself: ``owner/repo`` on GitHub, and a path
+    without GitLab's ``/-/`` separator (which starts pages inside a project)
+    on any other host. A URL inside a repository is not taken to mean the
+    enclosing repository, which may not be the right one.
+
+    Parameters
+    ----------
+    url : str
+        Repository URL, e.g. a bio.tools homepage.
+
+    Returns
+    -------
+    str
+        The canonical repository URL.
+
+    Raises
+    ------
+    NotRepositoryRootError
+        If the URL points inside a repository.
+    ValueError
+        If the URL is not a repository URL, or has a query or fragment.
+    """
+    parsed = urlparse(url.strip())
+    if parsed.query or parsed.fragment:
+        raise ValueError(f"Repository URL must not have a query or fragment: {url!r}")
+    canonical = _normalize_repository(url)
+    parsed = urlparse(canonical)
+    parts = parsed.path.strip("/").split("/")
+    if parsed.hostname == "github.com" and len(parts) != 2:
+        raise NotRepositoryRootError(
+            f"GitHub URL has a path beyond the repository: {url!r}"
+        )
+    if "-" in parts:
+        raise NotRepositoryRootError(f"GitLab URL points inside a repository: {url!r}")
+    return canonical
+
+
+def is_known_forge(url: str) -> bool:
+    """Whether ``url`` is on a host recognisably running GitHub or GitLab.
+
+    :class:`EvaluationRequest` treats every host except ``github.com`` as a
+    GitLab instance, which suits a URL given as a repository. A URL found in
+    metadata (e.g. a bio.tools homepage) can be any website, so it is only
+    taken as a repository on ``github.com`` or on a host with a ``gitlab``
+    label: ``gitlab.com`` and self-hosted instances such as
+    ``gitlab.example.org`` (but not GitLab Pages sites, ``*.gitlab.io``).
+
+    Parameters
+    ----------
+    url : str
+        Any URL.
+
+    Returns
+    -------
+    bool
+        True for a recognised GitHub or GitLab host.
+    """
+    host = (urlparse(url.strip()).hostname or "").lower().removeprefix("www.")
+    if host == "github.com":
+        return True
+    return "gitlab" in host.split(".") and not host.endswith(".gitlab.io")
+
+
 @dataclass(frozen=True)
 class IngestedData:
     """Raw external metadata collected for one :class:`EvaluationRequest`.
@@ -286,7 +406,7 @@ class IngestedData:
 
     Parameters
     ----------
-    request : EvaluationRequest
+    request : ResolvedRequest
         The request the data was collected for.
     repository : dict[str, Any]
         Raw GitHub or GitLab ingestor output (repository record, files,
@@ -315,7 +435,7 @@ class IngestedData:
         used in the bio.tools entry.
     """
 
-    request: EvaluationRequest
+    request: ResolvedRequest
     repository: dict[str, Any]
     biotools: dict[str, Any] | None = None
     openebench: dict[str, Any] | None = None

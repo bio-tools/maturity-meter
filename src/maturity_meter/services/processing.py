@@ -54,14 +54,22 @@ async def evaluate_maturity(request: EvaluationRequest) -> MaturityResult:
     Parameters
     ----------
     request : EvaluationRequest
-        Repository and optional publication/bio.tools identifiers.
+        Repository and/or bio.tools ID, and optional DOIs and supplied data;
+        without a repository, it is taken from the bio.tools entry.
 
     Returns
     -------
     MaturityResult
         Evaluated maturity.
+
+    Raises
+    ------
+    BiotoolsResolutionError
+        If the repository cannot be found from the bio.tools entry.
+    RepositoryFetchError
+        If the repository cannot be fetched.
     """
-    logger.debug("Evaluating maturity of %s", request.repository)
+    logger.debug("Evaluating maturity of %s", request.repository or request.biotools_id)
     return score(await ingest(request))
 
 

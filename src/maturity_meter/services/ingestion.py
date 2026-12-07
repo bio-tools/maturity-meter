@@ -12,8 +12,9 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
+from pydantic import SecretStr
 
-from maturity_meter.config import get_settings
+from maturity_meter.config import Settings, get_settings
 from maturity_meter.external import (
     BiotoolsIngestor,
     CloneError,
@@ -37,7 +38,8 @@ from maturity_meter.external import (
 )
 from maturity_meter.external.http import shared_client
 from maturity_meter.external.protocols import Ingestor
-from maturity_meter.models import EvaluationRequest, IngestedData
+from maturity_meter.models import EvaluationRequest, IngestedData, ResolvedRequest
+from maturity_meter.services.biotools_resolution import resolve_request
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +68,7 @@ class RepositoryFetchError(Exception):
 
 
 def _repository_error(
-    request: EvaluationRequest, error: Exception
+    request: ResolvedRequest, error: Exception
 ) -> RepositoryFetchError:
     """Translate a failed repository fetch into a RepositoryFetchError."""
     url = request.repository
@@ -106,13 +108,20 @@ def _repository_error(
     )
 
 
-def repository_ingestor(request: EvaluationRequest) -> Ingestor:
+def _secret(value: SecretStr | None) -> str | None:
+    """The value of a secret setting, if set."""
+    return value.get_secret_value() if value else None
+
+
+def repository_ingestor(request: ResolvedRequest, settings: Settings) -> Ingestor:
     """Return the ingestor for the request's hosting platform.
 
     Parameters
     ----------
-    request : EvaluationRequest
+    request : ResolvedRequest
         Request whose repository should be ingested.
+    settings : Settings
+        Runtime settings, for the platform's token.
 
     Returns
     -------
@@ -121,10 +130,17 @@ def repository_ingestor(request: EvaluationRequest) -> Ingestor:
 
     """
     if request.host == "github.com":
-        return GitHubIngestor(request.owner, request.repo)
+        return GitHubIngestor(
+            request.owner, request.repo, token=_secret(settings.github_token)
+        )
     # Any other host is assumed to be a GitLab instance (gitlab.com or
-    # self-hosted).
-    return GitLabIngestor(request.owner, request.repo, request.host)
+    # self-hosted); the ingestor sends the token to gitlab.com only.
+    return GitLabIngestor(
+        request.owner,
+        request.repo,
+        request.host,
+        token=_secret(settings.gitlab_token),
+    )
 
 
 # Expected ways for an optional source to be unavailable.
@@ -155,18 +171,13 @@ async def _optional[T](source: str, awaitable: Awaitable[T]) -> T | None:
 
 
 async def _repository(
-    request: EvaluationRequest, awaitable: Awaitable[dict[str, Any]]
+    request: ResolvedRequest, awaitable: Awaitable[dict[str, Any]]
 ) -> dict[str, Any]:
     """Await the mandatory repository, turning failures into RepositoryFetchError."""
     try:
         return await awaitable
     except (httpx.HTTPError, ValueError) as error:
         raise _repository_error(request, error) from error
-
-
-def _github_token() -> str | None:
-    token = get_settings().github_token
-    return token.get_secret_value() if token else None
 
 
 async def _none() -> None:
@@ -178,18 +189,22 @@ async def _given[T](value: T) -> T:
 
 
 async def _quality_checks(
-    request: EvaluationRequest, clone: SharedClone
+    request: ResolvedRequest, clone: SharedClone, settings: Settings
 ) -> dict[str, Any]:
     return await ResquiIngestor(
         request.repository,
-        _github_token(),
-        parallel=get_settings().resqui_parallel,
+        _secret(settings.github_token),
+        parallel=settings.resqui_parallel,
         mirror=await clone.mirror(),
     ).fetch()
 
 
-async def _code_metrics(clone: SharedClone) -> dict[str, Any]:
-    return await CodeMetricsIngestor(await clone.checkout()).fetch()
+async def _code_metrics(clone: SharedClone, settings: Settings) -> dict[str, Any]:
+    return await CodeMetricsIngestor(
+        await clone.checkout(),
+        memory_mib=settings.lizard_memory_mib,
+        timeout_seconds=settings.lizard_timeout_seconds,
+    ).fetch()
 
 
 def _supplied_or[T](
@@ -205,28 +220,38 @@ async def ingest(request: EvaluationRequest) -> IngestedData:
     All requests share one connection pool for the whole evaluation, and the
     sources that need the repository's files share one clone of it.
 
+    A request without a repository is first resolved from its bio.tools
+    entry (see
+    :func:`~maturity_meter.services.biotools_resolution.resolve_request`).
+
     Parameters
     ----------
     request : EvaluationRequest
-        Repository and optional publication/bio.tools identifiers.
+        Repository and/or bio.tools ID, and optional DOIs and supplied data.
 
     Returns
     -------
     IngestedData
-        Raw metadata from every applicable source.
+        Raw metadata from every applicable source, for the resolved request.
 
     Raises
     ------
+    BiotoolsResolutionError
+        If the repository cannot be found from the bio.tools entry.
     RepositoryFetchError
         If the repository cannot be fetched. Failures of optional sources are
         logged and reported as ``None`` instead.
     """
-    async with shared_client(), shared_clone(request.repository) as clone:
-        return await _ingest(request, clone)
+    async with shared_client():
+        resolved = await resolve_request(request)
+        async with shared_clone(resolved.repository) as clone:
+            return await _ingest(resolved, clone)
 
 
-async def _ingest(request: EvaluationRequest, clone: SharedClone) -> IngestedData:
+async def _ingest(request: ResolvedRequest, clone: SharedClone) -> IngestedData:
     logger.debug(f"Ingesting metadata for {request.repository}")
+    # Configuration enters here; the ingestors are given what they need.
+    settings = get_settings()
     # Supplied data is used as-is; everything missing is fetched.
     supplied = request.data
     biotools_id = request.biotools_id
@@ -234,7 +259,7 @@ async def _ingest(request: EvaluationRequest, clone: SharedClone) -> IngestedDat
     repository_task: Awaitable[dict[str, Any]] = (
         _given(supplied.repository)
         if supplied.repository is not None
-        else repository_ingestor(request).fetch()
+        else repository_ingestor(request, settings).fetch()
     )
     biotools = _supplied_or(
         supplied.biotools,
@@ -258,7 +283,7 @@ async def _ingest(request: EvaluationRequest, clone: SharedClone) -> IngestedDat
     quality = _supplied_or(
         supplied.quality_checks,
         lambda: (
-            _optional("resqui", _quality_checks(request, clone))
+            _optional("resqui", _quality_checks(request, clone, settings))
             if request.host == "github.com"
             else _none()
         ),
@@ -273,7 +298,12 @@ async def _ingest(request: EvaluationRequest, clone: SharedClone) -> IngestedDat
     rsec = _supplied_or(
         supplied.rsec,
         lambda: (
-            _optional("RSEc", RSEcIngestor(biotools_id).fetch())
+            _optional(
+                "RSEc",
+                RSEcIngestor(
+                    biotools_id, github_token=_secret(settings.github_token)
+                ).fetch(),
+            )
             if biotools_id
             else _none()
         ),
@@ -281,7 +311,7 @@ async def _ingest(request: EvaluationRequest, clone: SharedClone) -> IngestedDat
     # Code metrics analyse the shared clone, so they take a while.
     code_metrics = _supplied_or(
         supplied.code_metrics,
-        lambda: _optional("code metrics", _code_metrics(clone)),
+        lambda: _optional("code metrics", _code_metrics(clone, settings)),
     )
     # Per-DOI sources: only DOIs without a supplied record are fetched.
     missing_pmc = [doi for doi in request.dois if doi not in supplied.europe_pmc]
@@ -292,7 +322,12 @@ async def _ingest(request: EvaluationRequest, clone: SharedClone) -> IngestedDat
     # OpenAlex handles missing DOIs itself, mapping them to None.
     missing_oa = [doi for doi in request.dois if doi not in supplied.openalex]
     openalex = (
-        _optional("OpenAlex", OpenAlexIngestor(missing_oa).fetch())
+        _optional(
+            "OpenAlex",
+            OpenAlexIngestor(
+                missing_oa, api_key=_secret(settings.openalex_api_key)
+            ).fetch(),
+        )
         if missing_oa
         else _none()
     )

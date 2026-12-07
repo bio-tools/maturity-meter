@@ -1,7 +1,11 @@
 """Batch evaluation service: evaluate many tools in one process.
 
-Tools come from a bio.tools CSV export with ``biotoolsID``, ``homepage``
-(repository URL) and ``dois`` (comma-separated) columns. Each tool's ingested
+Tools come from a CSV with a ``biotoolsID`` column and optional ``homepage``
+(repository URL) and ``dois`` (comma-separated) columns, or from a text file
+with one bio.tools ID per line. Either way, each tool becomes an
+:class:`~maturity_meter.models.EvaluationRequest`, validated by the model, and
+a tool without a repository has it resolved from bio.tools, like every
+evaluation. Each tool's ingested
 data is saved as soon as it is complete, then scored, and its result saved.
 Tools that already have a data file are not fetched again: their saved data is
 scored (or, on request, only their missing sources are fetched), so an
@@ -33,12 +37,11 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
 
 import httpx
 from pydantic import ValidationError
@@ -47,7 +50,14 @@ from maturity_meter.config import get_settings
 from maturity_meter.external.http import get_json, shared_client
 from maturity_meter.external.ingestors.resqui import plugin_count, shared_limit
 from maturity_meter.logging_config import LOG_FORMAT
-from maturity_meter.models import EvaluationRequest, IngestedData
+from maturity_meter.models import (
+    EvaluationRequest,
+    IngestedData,
+    NotRepositoryRootError,
+    is_known_forge,
+    repository_root,
+)
+from maturity_meter.services.biotools_resolution import resolve_request
 from maturity_meter.services.ingestion import ingest
 from maturity_meter.services.processing import score
 
@@ -56,36 +66,39 @@ logger = logging.getLogger(__name__)
 # GitHub requests that must be left before a GitHub tool starts; one tool's
 # sources and resqui checks (Scorecard in particular) can use hundreds.
 GITHUB_RESERVE = 500
-REQUIRED_COLUMNS = frozenset({"biotoolsID", "homepage", "dois"})
-_DOI_PREFIX = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:)", re.IGNORECASE)
-
-
-class SkippedURL(ValueError):
-    """The homepage points inside a repository instead of to its root."""
+REQUIRED_COLUMNS = frozenset({"biotoolsID"})
 
 
 @dataclass(frozen=True)
 class BatchItem:
-    """One valid CSV row, ready to evaluate.
+    """One valid input row, ready to evaluate.
 
     Attributes
     ----------
     row : int
-        CSV line number (the header is line 1).
-    biotools_id : str
-        bio.tools identifier.
+        Line number in the input file (a CSV's header is line 1).
     request : EvaluationRequest
-        Evaluation request for the tool.
+        Evaluation request for the tool, always with its bio.tools ID; without
+        a repository, it is resolved from bio.tools when evaluated.
     """
 
     row: int
-    biotools_id: str
     request: EvaluationRequest
+
+    @property
+    def biotools_id(self) -> str:
+        """bio.tools identifier, which names the tool's files."""
+        return self.request.biotools_id or ""
 
     @property
     def stem(self) -> str:
         """File name stem shared by the tool's data and log files."""
-        return f"{self.row:04d}-{self.biotools_id}"
+        return self.biotools_id
+
+    @property
+    def target(self) -> str:
+        """What is evaluated: the repository, or the bio.tools ID to resolve."""
+        return self.request.repository or f"bio.tools:{self.biotools_id}"
 
 
 @dataclass(frozen=True)
@@ -95,7 +108,7 @@ class BatchRow:
     Attributes
     ----------
     row : int
-        CSV line number (the header is line 1).
+        Line number in the input file (a CSV's header is line 1).
     item : BatchItem | None
         The tool to evaluate, if the row is valid.
     skipped : str | None
@@ -168,58 +181,27 @@ class BatchSummary:
     failed: int = 0
 
 
-def repository_url(url: str) -> str:
-    """Return ``url`` if it is the root of a GitHub or GitLab repository.
-
-    Parameters
-    ----------
-    url : str
-        Homepage from the CSV.
-
-    Returns
-    -------
-    str
-        The URL, stripped.
-
-    Raises
-    ------
-    SkippedURL
-        If the URL points inside a repository (e.g. its releases); the
-        enclosing repository is not assumed to be the right one.
-    ValueError
-        If the URL is not a GitHub or gitlab.com repository URL.
-    """
-    parsed = urlsplit(url.strip())
-    host = (parsed.hostname or "").lower().removeprefix("www.")
-    parts = parsed.path.strip("/").split("/")
-    if (
-        parsed.scheme not in {"http", "https"}
-        or host not in {"github.com", "gitlab.com"}
-        or parsed.username
-        or parsed.password
-        or parsed.port
-        or parsed.query
-        or parsed.fragment
-        or any(not part for part in parts)
-        or len(parts) < 2
-    ):
-        raise ValueError(f"not a GitHub or GitLab repository URL: {url!r}")
-    if host == "github.com" and len(parts) != 2:
-        raise SkippedURL(f"GitHub URL has a path beyond the repository: {url!r}")
-    if host == "gitlab.com" and "-" in parts:
-        raise SkippedURL(f"GitLab URL points inside a repository: {url!r}")
-    return url.strip()
+def _validation_message(error: ValidationError) -> str:
+    """The messages of a validation error, without Pydantic's decoration."""
+    return "; ".join(
+        str(detail["msg"]).removeprefix("Value error, ") for detail in error.errors()
+    )
 
 
 def parse_row(row_number: int, row: dict[str, str | None]) -> BatchItem:
-    """Validate one CSV row and turn it into a batch item.
+    """Validate one input row and turn it into a batch item.
+
+    Only the bio.tools ID is required, since it names the tool's files. The
+    homepage is the tool's repository, if given (blank: resolved from
+    bio.tools); DOIs are comma-separated. The ID and DOIs are validated and
+    normalized by :class:`~maturity_meter.models.EvaluationRequest`.
 
     Parameters
     ----------
     row_number : int
-        CSV line number.
+        Line number in the input file.
     row : dict
-        The row, by column name.
+        The row, by column name (``biotoolsID``, ``homepage``, ``dois``).
 
     Returns
     -------
@@ -228,35 +210,52 @@ def parse_row(row_number: int, row: dict[str, str | None]) -> BatchItem:
 
     Raises
     ------
-    SkippedURL
+    NotRepositoryRootError
         If the homepage points inside a repository.
     ValueError
-        If the bio.tools ID, homepage or a DOI is invalid.
+        If the bio.tools ID is missing or invalid, the homepage is not a
+        GitHub or GitLab repository, or a DOI is invalid.
     """
     biotools_id = (row.get("biotoolsID") or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", biotools_id):
-        raise ValueError(f"invalid bio.tools ID: {biotools_id!r}")
-    repository = repository_url(row.get("homepage") or "")
+    if not biotools_id:
+        raise ValueError("A bio.tools ID is required")
+    homepage = (row.get("homepage") or "").strip()
+    repository = None
+    if homepage:
+        if not is_known_forge(homepage):
+            raise ValueError(f"Not a GitHub or GitLab repository URL: {homepage!r}")
+        repository = repository_root(homepage)
     dois = [doi.strip() for doi in (row.get("dois") or "").split(",") if doi.strip()]
-    for doi in dois:
-        if not re.fullmatch(r"10\.\d{4,9}/\S+", _DOI_PREFIX.sub("", doi)):
-            raise ValueError(f"invalid DOI: {doi!r}")
     try:
         request = EvaluationRequest(
             repository=repository, dois=dois, biotools_id=biotools_id
         )
     except ValidationError as error:
-        raise ValueError(str(error)) from error
-    return BatchItem(row_number, biotools_id, request)
+        raise ValueError(_validation_message(error)) from error
+    return BatchItem(row_number, request)
+
+
+def _parse_rows(rows: Iterable[tuple[int, dict[str, str | None]]]) -> list[BatchRow]:
+    """Parse numbered input rows, keeping why any row is not evaluated."""
+    parsed = []
+    for row_number, row in rows:
+        try:
+            parsed.append(BatchRow(row_number, item=parse_row(row_number, row)))
+        except NotRepositoryRootError as error:
+            parsed.append(BatchRow(row_number, skipped=str(error)))
+        except ValueError as error:
+            parsed.append(BatchRow(row_number, error=str(error)))
+    return parsed
 
 
 def read_csv(path: Path) -> list[BatchRow]:
-    """Read and validate every row of a bio.tools CSV export.
+    """Read and validate every row of a CSV of tools.
 
     Parameters
     ----------
     path : pathlib.Path
-        CSV with ``biotoolsID``, ``homepage`` and ``dois`` columns.
+        CSV with a ``biotoolsID`` column, and optionally ``homepage`` and
+        ``dois`` columns (see :func:`parse_row`).
 
     Returns
     -------
@@ -266,7 +265,7 @@ def read_csv(path: Path) -> list[BatchRow]:
     Raises
     ------
     ValueError
-        If a required column is missing.
+        If the ``biotoolsID`` column is missing or there are no rows.
     OSError, csv.Error
         If the file cannot be read or parsed.
     """
@@ -276,15 +275,44 @@ def read_csv(path: Path) -> list[BatchRow]:
             raise ValueError(
                 f"CSV must contain columns: {', '.join(sorted(REQUIRED_COLUMNS))}"
             )
-        rows = []
-        for row_number, row in enumerate(reader, 2):
-            try:
-                rows.append(BatchRow(row_number, item=parse_row(row_number, row)))
-            except SkippedURL as error:
-                rows.append(BatchRow(row_number, skipped=str(error)))
-            except ValueError as error:
-                rows.append(BatchRow(row_number, error=str(error)))
-        return rows
+        rows = _parse_rows(enumerate(reader, 2))
+    if not rows:
+        raise ValueError(f"{path} contains no tools")
+    return rows
+
+
+def read_ids(path: Path) -> list[BatchRow]:
+    """Read and validate a text file with one bio.tools ID per line.
+
+    Each line is a row with only a bio.tools ID (see :func:`parse_row`);
+    blank lines are ignored.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The text file.
+
+    Returns
+    -------
+    list of BatchRow
+        One entry per ID, in file order, numbered by line.
+
+    Raises
+    ------
+    ValueError
+        If there are no IDs.
+    OSError
+        If the file cannot be read.
+    """
+    with path.open(encoding="utf-8-sig") as file:
+        rows = _parse_rows(
+            (number, {"biotoolsID": line.strip()})
+            for number, line in enumerate(file, 1)
+            if line.strip()
+        )
+    if not rows:
+        raise ValueError(f"{path} contains no tools")
+    return rows
 
 
 # The log file of the tool whose task is running, if any.
@@ -406,7 +434,7 @@ async def evaluate_batch(
 ) -> BatchSummary:
     """Evaluate the tools in ``rows``, saving their data and results.
 
-    Each tool's ingested data is saved to ``output_dir/raw/<row>-<bio.tools
+    Each tool's ingested data is saved to ``output_dir/raw/<bio.tools
     ID>.json`` (reusable with ``maturity-meter evaluate --data``), its scored
     result to ``output_dir/results/`` under the same name, and its log to
     ``output_dir/logs/``. A tool with a saved data file is not fetched again:
@@ -417,7 +445,7 @@ async def evaluate_batch(
     Parameters
     ----------
     rows : list of BatchRow
-        Rows from :func:`read_csv`.
+        Rows from :func:`read_csv` or :func:`read_ids`.
     output_dir : pathlib.Path
         Directory for the data, result and log files; created if needed.
     jobs : int, optional
@@ -444,8 +472,16 @@ async def evaluate_batch(
     summary = BatchSummary()
     raw_dir = output_dir / "raw"
     results_dir, log_dir = output_dir / "results", output_dir / "logs"
-    saved: list[BatchItem] = []
-    to_fetch: list[tuple[BatchItem, bool]] = []  # (item, has saved data)
+    saved: list[tuple[BatchItem, Path]] = []
+    to_fetch: list[tuple[BatchItem, Path | None]] = []
+    existing: dict[str, set[Path]] = {}
+    if raw_dir.exists():
+        for path in raw_dir.glob("*.json"):
+            existing.setdefault(path.stem.casefold(), set()).add(path)
+            legacy = re.fullmatch(r"\d+-(.+)", path.stem)
+            if legacy:
+                existing.setdefault(legacy.group(1).casefold(), set()).add(path)
+    seen: set[str] = set()
     for row in rows:
         if row.error is not None:
             summary.failed += 1
@@ -455,7 +491,46 @@ async def evaluate_batch(
             report(BatchEvent("skip_url", row.row, message=row.skipped))
         elif row.item is not None:
             item = row.item
-            has_saved = (raw_dir / f"{item.stem}.json").exists()
+            key = item.biotools_id.casefold()
+            if key in seen:
+                summary.failed += 1
+                report(
+                    BatchEvent(
+                        "invalid",
+                        row.row,
+                        message=f"duplicate bio.tools ID: {item.biotools_id!r}",
+                    )
+                )
+                continue
+            seen.add(key)
+            matches = existing.get(key, set())
+            if len(matches) > 1:
+                # A valid ID can itself begin with digits and a hyphen.
+                for path in list(matches):
+                    if path.stem.casefold() == key:
+                        continue
+                    try:
+                        identifier = IngestedData.load(path).request.biotools_id
+                    except (OSError, ValueError):
+                        continue
+                    if identifier and identifier.casefold() != key:
+                        matches = matches - {path}
+            if len(matches) > 1:
+                summary.failed += 1
+                names = ", ".join(sorted(path.name for path in matches))
+                report(
+                    BatchEvent(
+                        "invalid",
+                        row.row,
+                        message=(
+                            f"multiple saved data files for {item.biotools_id!r}: "
+                            f"{names}"
+                        ),
+                    )
+                )
+                continue
+            saved_path = next(iter(matches), None)
+            has_saved = saved_path is not None
             if dry_run:
                 action = (
                     "fetch missing sources"
@@ -470,13 +545,14 @@ async def evaluate_batch(
                         "plan",
                         item.row,
                         item.biotools_id,
-                        f"{action}: {item.request.repository}",
+                        f"{action}: {item.target}",
                     )
                 )
             elif has_saved and not fill_missing:
-                saved.append(item)
+                assert saved_path is not None
+                saved.append((item, saved_path))
             else:
-                to_fetch.append((item, has_saved))
+                to_fetch.append((item, saved_path))
     if dry_run or not (saved or to_fetch):
         return summary
 
@@ -487,9 +563,19 @@ async def evaluate_batch(
         _write_replace(results_dir / f"{item.stem}.json", score(data).to_json() + "\n")
 
     # Saved data needs no network, so it is scored right away.
-    for item in saved:
+    def load_saved(item: BatchItem, path: Path) -> IngestedData:
+        data = IngestedData.load(path)
+        identifier = data.request.biotools_id
+        if identifier and identifier.casefold() != item.biotools_id.casefold():
+            raise ValueError(
+                f"{path}: saved bio.tools ID {identifier!r} does not match "
+                f"{item.biotools_id!r}"
+            )
+        return data
+
+    for item, path in saved:
         try:
-            save_result(item, IngestedData.load(raw_dir / f"{item.stem}.json"))
+            save_result(item, load_saved(item, path))
         except Exception as error:
             summary.failed += 1
             report(
@@ -509,39 +595,50 @@ async def evaluate_batch(
 
     token = settings.github_token
     budget = _GitHubBudget(token.get_secret_value(), report) if token else None
-    if budget is None and any(i.request.host == "github.com" for i, _ in to_fetch):
+    if budget is None and any(
+        i.request.repository is None or i.request.host == "github.com"
+        for i, _ in to_fetch
+    ):
         logger.warning(
             "No GitHub token is set, so GitHub allows only 60 requests an hour "
             "and most tools will lack data. Set MATURITY_METER_GITHUB_TOKEN."
         )
     slots = asyncio.Semaphore(jobs)
 
-    async def evaluate(item: BatchItem, has_saved: bool) -> bool:
+    async def evaluate(item: BatchItem, saved_path: Path | None) -> bool:
         log = log_dir / f"{item.stem}.log"
-        raw = raw_dir / f"{item.stem}.json"
+        raw = saved_path or raw_dir / f"{item.stem}.json"
         async with slots:
             with _log_to(log):
-                if budget is not None and item.request.host == "github.com":
-                    await budget.wait()
                 report(
                     BatchEvent(
-                        "start", item.row, item.biotools_id, item.request.repository
+                        "start",
+                        item.row,
+                        item.biotools_id,
+                        item.target,
                     )
                 )
                 start = time.monotonic()
                 try:
                     request = item.request
-                    if has_saved:
+                    if saved_path is not None:
                         # Only the sources missing from the saved data are fetched.
+                        saved_data = load_saved(item, raw)
+                        if request.repository is None:
+                            request = saved_data.request
                         request = EvaluationRequest(
                             repository=request.repository,
                             dois=request.dois,
                             biotools_id=request.biotools_id,
                             data=json.loads(raw.read_text(encoding="utf-8")),
                         )
+                    # The repository's host decides the GitHub budget.
+                    request = await resolve_request(request)
+                    if budget is not None and request.host == "github.com":
+                        await budget.wait()
                     data = await ingest(request)
                     text = data.to_json() + "\n"
-                    if has_saved:
+                    if saved_path is not None:
                         _write_replace(raw, text)
                     else:
                         _write_new(raw, text)
@@ -549,7 +646,9 @@ async def evaluate_batch(
                 except Exception as error:
                     # One tool must never stop the batch; the traceback goes
                     # to the tool's log.
-                    logger.exception(f"Evaluating {item.request.repository} failed")
+                    logger.exception(
+                        f"Evaluating bio.tools ID {item.biotools_id} failed"
+                    )
                     report(
                         BatchEvent(
                             "failed",
@@ -573,7 +672,7 @@ async def evaluate_batch(
     with _route_tool_logs(), shared_limit(resqui_limit):
         async with shared_client():
             results = await asyncio.gather(
-                *(evaluate(item, has_saved) for item, has_saved in to_fetch)
+                *(evaluate(item, saved_path) for item, saved_path in to_fetch)
             )
     summary.evaluated += sum(results)
     summary.fetched += sum(results)

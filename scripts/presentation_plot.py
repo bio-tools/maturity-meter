@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Bar plots for two metrics from results.ods (sheet "Tool_comparison").
 
-1. "GitHub/GitLab: default branch protected" (combined) -> number of tools with True / False
-2. "Lizard: avg ccn"                  -> number of tools per value interval
+1. "GitHub/GitLab: default branch protected" (combined)
+   -> number of tools with True / False
+2. "Lizard: avg ccn" -> number of tools per value interval
 
 Usage:
     python plot_metrics.py results.ods [output_dir]
@@ -10,6 +11,7 @@ Usage:
 Requires: pandas, odfpy, matplotlib  (pip install pandas odfpy matplotlib)
 """
 
+import itertools
 import sys
 from pathlib import Path
 
@@ -100,7 +102,8 @@ def plot_branch_protected(df, out_dir):
     fig.savefig(path, dpi=150)
     plt.close(fig)
     print(
-        f"GitHub + GitLab default branch protected: True={counts[True]}, False={counts[False]}, missing={n_missing} -> {path}"
+        "GitHub + GitLab default branch protected: "
+        f"True={counts[True]}, False={counts[False]}, missing={n_missing} -> {path}"
     )
 
 
@@ -114,7 +117,7 @@ def plot_avg_ccn(df, out_dir):
         bins[0] = np.floor(vals.min())
     labels = [
         f"≥{lo:g}" if np.isinf(hi) else f"{lo:g}–{hi:g}"
-        for lo, hi in zip(bins[:-1], bins[1:])
+        for lo, hi in itertools.pairwise(bins)
     ]
     counts = (
         pd.cut(vals, bins=bins, labels=labels, right=False)
