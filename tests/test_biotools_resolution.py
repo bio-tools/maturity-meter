@@ -5,17 +5,33 @@ import json
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from typer.testing import CliRunner
 
+from maturity_meter.adapters.api.routes import evaluation as api
 from maturity_meter.adapters.cli.app import app
 from maturity_meter.adapters.cli.commands import evaluate
 from maturity_meter.config import Settings
-from maturity_meter.models import IngestedData, SuppliedData
+from maturity_meter.models import (
+    EvaluationRequest,
+    IngestedData,
+    ResolvedRequest,
+    SuppliedData,
+)
 from maturity_meter.services import batch, ingestion
 from maturity_meter.services.biotools_resolution import (
     BiotoolsResolutionError,
-    resolve_biotools,
+    resolve_request,
 )
+
+
+def resolve_biotools(identifier, *, dois=(), data=None):
+    """Resolve a request that has only a bio.tools ID (and DOIs, data)."""
+    return resolve_request(
+        EvaluationRequest(
+            biotools_id=identifier, dois=list(dois), data=data or SuppliedData()
+        )
+    )
 
 
 def entry():
@@ -121,34 +137,82 @@ def test_pmid_only_publications_use_europe_pmc_and_reuse_record(monkeypatch, cap
 
 
 def test_cli_id_only_and_existing_repository(monkeypatch):
-    calls = []
+    resolved = []
 
     async def fetch(self):
         return entry()
 
+    async def ingest(request):
+        resolved.append(await resolve_request(request))
+        return IngestedData(request=resolved[-1], repository={})
+
     monkeypatch.setattr(
         "maturity_meter.services.biotools_resolution.BiotoolsIngestor.fetch", fetch
     )
-    monkeypatch.setattr(
-        evaluate,
-        "run",
-        lambda request, output, save_data: calls.append(request) or "{}",
-    )
+    monkeypatch.setattr(evaluate, "ingest", ingest)
     runner = CliRunner()
     result = runner.invoke(app, ["evaluate", "--biotools-id", "example"])
     assert result.exit_code == 0, result.output
-    assert calls[-1].repository == "https://github.com/example/project"
-    assert calls[-1].dois == ["10.1000/a", "10.1000/b"]
+    assert resolved[-1].repository == "https://github.com/example/project"
+    assert resolved[-1].dois == ["10.1000/a", "10.1000/b"]
     result = runner.invoke(
         app,
         ["evaluate", "https://github.com/other/project", "--biotools-id", "example"],
     )
     assert result.exit_code == 0, result.output
-    assert calls[-1].repository == "https://github.com/other/project"
-    assert calls[-1].dois == []
-    assert runner.invoke(app, ["evaluate"]).exit_code != 0
+    assert resolved[-1].repository == "https://github.com/other/project"
+    assert resolved[-1].dois == []
+    missing = runner.invoke(app, ["evaluate"])
+    assert missing.exit_code != 0
+    assert "Provide a repository or a bio.tools ID" in missing.output
     invalid = runner.invoke(app, ["evaluate", "--biotools-id", "../bad"])
     assert invalid.exit_code != 0 and "Invalid bio.tools ID" in invalid.output
+
+
+def test_request_needs_a_repository_or_an_id():
+    with pytest.raises(ValueError, match="Provide a repository or a bio.tools ID"):
+        EvaluationRequest()
+    with pytest.raises(ValueError):
+        ResolvedRequest(biotools_id="example")
+
+
+def test_request_with_a_repository_is_not_resolved_from_biotools(monkeypatch):
+    async def fetch(self):
+        pytest.fail("bio.tools should not be asked for the repository")
+
+    monkeypatch.setattr(
+        "maturity_meter.services.biotools_resolution.BiotoolsIngestor.fetch", fetch
+    )
+    request = EvaluationRequest(
+        repository="https://github.com/a/b", biotools_id="example"
+    )
+    resolved = asyncio.run(resolve_request(request))
+    assert isinstance(resolved, ResolvedRequest)
+    assert resolved.repository == "https://github.com/a/b"
+    assert asyncio.run(resolve_request(resolved)) is resolved
+
+
+def test_ingest_resolves_id_only_requests(monkeypatch):
+    async def fake_ingest(request, clone):
+        return IngestedData(request=request, repository={})
+
+    monkeypatch.setattr(ingestion, "_ingest", fake_ingest)
+    request = EvaluationRequest(
+        biotools_id="example", data=SuppliedData(biotools=entry())
+    )
+    data = asyncio.run(ingestion.ingest(request))
+    assert data.request.repository == "https://github.com/example/project"
+    assert data.request.dois == ["10.1000/a", "10.1000/b"]
+
+
+def test_api_reports_entry_without_repository():
+    request = EvaluationRequest(
+        biotools_id="example", data=SuppliedData(biotools={"homepage": None})
+    )
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(api.evaluate(request))
+    assert error.value.status_code == 422
+    assert "No supported GitHub or GitLab repository" in error.value.detail
 
 
 def test_resolved_dois_are_fetched_and_entry_not_fetched_twice(monkeypatch):

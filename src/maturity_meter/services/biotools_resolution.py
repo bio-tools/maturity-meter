@@ -1,4 +1,9 @@
-"""Resolve an evaluation request from a bio.tools entry."""
+"""Resolve an evaluation request into one with a known repository.
+
+A request may name only a bio.tools ID; its repository and publication DOIs
+are then taken from the tool's bio.tools entry. Ingestion resolves every
+request this way first, so each interface supports ID-only requests.
+"""
 
 import logging
 import re
@@ -14,6 +19,7 @@ from maturity_meter.external import (
 )
 from maturity_meter.models import (
     EvaluationRequest,
+    ResolvedRequest,
     SuppliedData,
     is_known_forge,
     normalize_doi,
@@ -25,17 +31,6 @@ logger = logging.getLogger(__name__)
 
 class BiotoolsResolutionError(ValueError):
     """A bio.tools entry could not be resolved into an evaluation request."""
-
-
-def _identifier(value: str) -> str:
-    """The validated bio.tools ID, required."""
-    try:
-        identifier = EvaluationRequest.normalize_biotools_id(value) or ""
-    except ValueError as error:
-        raise BiotoolsResolutionError(str(error)) from error
-    if not identifier:
-        raise BiotoolsResolutionError("A bio.tools ID is required")
-    return identifier
 
 
 async def _entry(identifier: str, supplied: SuppliedData) -> dict[str, Any]:
@@ -180,39 +175,46 @@ async def _publication_dois(
     return dois, records
 
 
-async def resolve_biotools(
-    identifier: str,
-    *,
-    dois: list[str] | None = None,
-    data: SuppliedData | None = None,
-) -> EvaluationRequest:
-    """Resolve an evaluation request from a tool's bio.tools entry.
+async def resolve_request(request: EvaluationRequest) -> ResolvedRequest:
+    """Make sure the repository of ``request`` is known.
+
+    A request with a repository is returned as it is: only its own DOIs are
+    used. Without one, the tool's bio.tools entry (the supplied one, or else
+    fetched) gives the first GitHub or GitLab repository root, checking the
+    homepage, then the links and downloads in their listed order, and the
+    DOIs of its publications, after the request's own. Publications listed
+    with only a PMID or PMCID are looked up in Europe PMC.
 
     Parameters
     ----------
-    identifier : str
-        bio.tools ID of the tool.
-    dois : list[str] | None, optional
-        Further DOIs, evaluated before the entry's publications.
-    data : SuppliedData | None, optional
-        Data already at hand; a bio.tools entry in it is used instead of
-        fetching one, and Europe PMC records in it are kept.
+    request : EvaluationRequest
+        What to evaluate.
 
     Returns
     -------
-    EvaluationRequest
-        The request for the entry's first GitHub or GitLab repository root,
-        with the DOIs of its publications, and the entry and any Europe PMC
-        records looked up as supplied data.
+    ResolvedRequest
+        The request with its repository; when taken from bio.tools, the
+        entry and the Europe PMC records looked up are added to its supplied
+        data, so they are not fetched again.
 
     Raises
     ------
     BiotoolsResolutionError
-        If the ID is invalid, the entry cannot be fetched or is malformed, or
-        it has no supported repository.
+        If the entry cannot be fetched or is malformed, or it has no
+        supported repository.
     """
-    identifier = _identifier(identifier)
-    supplied = data or SuppliedData()
+    if isinstance(request, ResolvedRequest):
+        return request
+    if request.repository is not None:
+        return ResolvedRequest(
+            repository=request.repository,
+            dois=request.dois,
+            biotools_id=request.biotools_id,
+            data=request.data,
+        )
+    # Without a repository, the request's validation requires an ID.
+    identifier = request.biotools_id or ""
+    supplied = request.data
     entry = await _entry(identifier, supplied)
     repository = _repository(identifier, entry)
     publication_dois, looked_up = await _publication_dois(identifier, entry)
@@ -220,9 +222,9 @@ async def resolve_biotools(
     for doi, record in looked_up.items():
         pmc_records.setdefault(doi, record)
     try:
-        return EvaluationRequest(
+        return ResolvedRequest(
             repository=repository,
-            dois=[*(dois or []), *publication_dois],
+            dois=[*request.dois, *publication_dois],
             biotools_id=identifier,
             data=supplied.model_copy(
                 update={"biotools": entry, "europe_pmc": pmc_records}

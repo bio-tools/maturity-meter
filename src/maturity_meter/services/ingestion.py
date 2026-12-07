@@ -37,7 +37,8 @@ from maturity_meter.external import (
 )
 from maturity_meter.external.http import shared_client
 from maturity_meter.external.protocols import Ingestor
-from maturity_meter.models import EvaluationRequest, IngestedData
+from maturity_meter.models import EvaluationRequest, IngestedData, ResolvedRequest
+from maturity_meter.services.biotools_resolution import resolve_request
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,7 @@ class RepositoryFetchError(Exception):
 
 
 def _repository_error(
-    request: EvaluationRequest, error: Exception
+    request: ResolvedRequest, error: Exception
 ) -> RepositoryFetchError:
     """Translate a failed repository fetch into a RepositoryFetchError."""
     url = request.repository
@@ -106,12 +107,12 @@ def _repository_error(
     )
 
 
-def repository_ingestor(request: EvaluationRequest) -> Ingestor:
+def repository_ingestor(request: ResolvedRequest) -> Ingestor:
     """Return the ingestor for the request's hosting platform.
 
     Parameters
     ----------
-    request : EvaluationRequest
+    request : ResolvedRequest
         Request whose repository should be ingested.
 
     Returns
@@ -155,7 +156,7 @@ async def _optional[T](source: str, awaitable: Awaitable[T]) -> T | None:
 
 
 async def _repository(
-    request: EvaluationRequest, awaitable: Awaitable[dict[str, Any]]
+    request: ResolvedRequest, awaitable: Awaitable[dict[str, Any]]
 ) -> dict[str, Any]:
     """Await the mandatory repository, turning failures into RepositoryFetchError."""
     try:
@@ -178,7 +179,7 @@ async def _given[T](value: T) -> T:
 
 
 async def _quality_checks(
-    request: EvaluationRequest, clone: SharedClone
+    request: ResolvedRequest, clone: SharedClone
 ) -> dict[str, Any]:
     return await ResquiIngestor(
         request.repository,
@@ -205,27 +206,35 @@ async def ingest(request: EvaluationRequest) -> IngestedData:
     All requests share one connection pool for the whole evaluation, and the
     sources that need the repository's files share one clone of it.
 
+    A request without a repository is first resolved from its bio.tools
+    entry (see
+    :func:`~maturity_meter.services.biotools_resolution.resolve_request`).
+
     Parameters
     ----------
     request : EvaluationRequest
-        Repository and optional publication/bio.tools identifiers.
+        Repository and/or bio.tools ID, and optional DOIs and supplied data.
 
     Returns
     -------
     IngestedData
-        Raw metadata from every applicable source.
+        Raw metadata from every applicable source, for the resolved request.
 
     Raises
     ------
+    BiotoolsResolutionError
+        If the repository cannot be found from the bio.tools entry.
     RepositoryFetchError
         If the repository cannot be fetched. Failures of optional sources are
         logged and reported as ``None`` instead.
     """
-    async with shared_client(), shared_clone(request.repository) as clone:
-        return await _ingest(request, clone)
+    async with shared_client():
+        resolved = await resolve_request(request)
+        async with shared_clone(resolved.repository) as clone:
+            return await _ingest(resolved, clone)
 
 
-async def _ingest(request: EvaluationRequest, clone: SharedClone) -> IngestedData:
+async def _ingest(request: ResolvedRequest, clone: SharedClone) -> IngestedData:
     logger.debug(f"Ingesting metadata for {request.repository}")
     # Supplied data is used as-is; everything missing is fetched.
     supplied = request.data

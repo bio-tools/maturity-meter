@@ -53,7 +53,7 @@ from maturity_meter.models import (
     is_known_forge,
     repository_root,
 )
-from maturity_meter.services.biotools_resolution import resolve_biotools
+from maturity_meter.services.biotools_resolution import resolve_request
 from maturity_meter.services.ingestion import ingest
 from maturity_meter.services.processing import score
 
@@ -77,17 +77,23 @@ class BatchItem:
     biotools_id : str
         bio.tools identifier.
     request : EvaluationRequest
-        Evaluation request for the tool.
+        Evaluation request for the tool; from an ID file, it has only the
+        bio.tools ID, and the repository is resolved when it is evaluated.
     """
 
     row: int
     biotools_id: str
-    request: EvaluationRequest | None
+    request: EvaluationRequest
 
     @property
     def stem(self) -> str:
         """File name stem shared by the tool's data and log files."""
         return self.biotools_id
+
+    @property
+    def target(self) -> str:
+        """What is evaluated: the repository, or the bio.tools ID to resolve."""
+        return self.request.repository or f"bio.tools:{self.biotools_id}"
 
 
 @dataclass(frozen=True)
@@ -266,7 +272,14 @@ def read_ids(path: Path) -> list[BatchRow]:
                     raise ValueError(f"duplicate bio.tools ID: {identifier!r}")
                 seen.add(identifier.casefold())
                 rows.append(
-                    BatchRow(line_number, item=BatchItem(line_number, identifier, None))
+                    BatchRow(
+                        line_number,
+                        item=BatchItem(
+                            line_number,
+                            identifier,
+                            EvaluationRequest(biotools_id=identifier),
+                        ),
+                    )
                 )
             except ValueError as error:
                 rows.append(BatchRow(line_number, error=str(error)))
@@ -492,11 +505,6 @@ async def evaluate_batch(
             saved_path = next(iter(matches), None)
             has_saved = saved_path is not None
             if dry_run:
-                target = (
-                    item.request.repository
-                    if item.request
-                    else f"bio.tools:{item.biotools_id}"
-                )
                 action = (
                     "fetch missing sources"
                     if has_saved and fill_missing
@@ -510,7 +518,7 @@ async def evaluate_batch(
                         "plan",
                         item.row,
                         item.biotools_id,
-                        f"{action}: {target}",
+                        f"{action}: {item.target}",
                     )
                 )
             elif has_saved and not fill_missing:
@@ -561,7 +569,8 @@ async def evaluate_batch(
     token = settings.github_token
     budget = _GitHubBudget(token.get_secret_value(), report) if token else None
     if budget is None and any(
-        i.request is None or i.request.host == "github.com" for i, _ in to_fetch
+        i.request.repository is None or i.request.host == "github.com"
+        for i, _ in to_fetch
     ):
         logger.warning(
             "No GitHub token is set, so GitHub allows only 60 requests an hour "
@@ -579,9 +588,7 @@ async def evaluate_batch(
                         "start",
                         item.row,
                         item.biotools_id,
-                        item.request.repository
-                        if item.request
-                        else f"bio.tools:{item.biotools_id}",
+                        item.target,
                     )
                 )
                 start = time.monotonic()
@@ -590,7 +597,7 @@ async def evaluate_batch(
                     if saved_path is not None:
                         # Only the sources missing from the saved data are fetched.
                         saved_data = load_saved(item, raw)
-                        if request is None:
+                        if request.repository is None:
                             request = saved_data.request
                         request = EvaluationRequest(
                             repository=request.repository,
@@ -598,8 +605,8 @@ async def evaluate_batch(
                             biotools_id=request.biotools_id,
                             data=json.loads(raw.read_text(encoding="utf-8")),
                         )
-                    elif request is None:
-                        request = await resolve_biotools(item.biotools_id)
+                    # The repository's host decides the GitHub budget.
+                    request = await resolve_request(request)
                     if budget is not None and request.host == "github.com":
                         await budget.wait()
                     data = await ingest(request)

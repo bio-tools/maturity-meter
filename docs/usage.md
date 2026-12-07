@@ -31,8 +31,9 @@ point to any website, only `github.com` and hosts with `gitlab` in their name
 (`gitlab.com` and self-hosted instances such as `gitlab.example.org`) count;
 a repository elsewhere has to be given explicitly. Links to files, releases
 or other paths inside a repository are not treated as repository roots. If no
-supported repository is found, the command fails with a message; provide the
-repository explicitly instead. For publications with only a PMID or PMCID,
+supported repository is found, the evaluation fails with a message; provide
+the repository explicitly instead. The batch, the web API and the library
+resolve an ID-only request the same way. For publications with only a PMID or PMCID,
 Europe PMC is queried for a DOI; missing or failed lookups are logged and
 those publications cannot be added to the DOI-based pipeline. Additional
 `--doi` arguments are combined with the entry's DOIs in ID-only mode. When a
@@ -488,7 +489,10 @@ poetry run maturity-meter-serve
 {"repository": "https://github.com/owner/repo", "dois": [], "biotools_id": null}
 ```
 
-Only `repository` is required. Each dimension reports its score (`value`),
+Either `repository` or `biotools_id` is required; with only `biotools_id`,
+the repository and DOIs are taken from the bio.tools entry as for the command
+line, and an entry without a supported repository is answered with HTTP 422.
+Each dimension reports its score (`value`),
 its `coverage` (the share of its metrics that could be assessed, 0 to 1) and
 its metrics.
 
@@ -509,6 +513,9 @@ from maturity_meter import EvaluationRequest, evaluate_maturity
 
 request = EvaluationRequest(repository="https://github.com/owner/repo")
 result = asyncio.run(evaluate_maturity(request))
+
+# Or from a bio.tools ID alone: the repository and DOIs come from its entry.
+result = asyncio.run(evaluate_maturity(EvaluationRequest(biotools_id="example")))
 ```
 
 ## Supplying data you already have
