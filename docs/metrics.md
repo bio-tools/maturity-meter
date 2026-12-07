@@ -58,7 +58,7 @@ counts in both.
 | `issue_tracking` | repository issue tracker, OpenEBench, bio.tools issue-tracker link |
 | `project_website` | repository homepage, GitHub Pages, bio.tools homepage, OpenEBench website check |
 | `contribution_and_governance` | **contribution guidelines**: CONTRIBUTING file, RSFC · **governance**: GOVERNANCE and CODE_OF_CONDUCT files · **communication channels**: RSFC, OpenEBench support e-mail, bio.tools forum/mailing-list links |
-| `containerization` | container definition, conda environment, BioContainers (RSEc), RSFC |
+| `containerization` | container definition, BioContainers (RSEc), RSFC |
 
 ### Compatibility
 
