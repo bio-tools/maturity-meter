@@ -26,7 +26,10 @@ poetry run maturity-meter evaluate --biotools-id example -o result.json
 
 The bio.tools API entry supplies the repository and publication DOIs. The first
 supported GitHub or GitLab repository root is selected, checking the homepage
-first, then links and downloads in their listed order. Links to files, releases
+first, then links and downloads in their listed order. Since these links can
+point to any website, only `github.com` and hosts with `gitlab` in their name
+(`gitlab.com` and self-hosted instances such as `gitlab.example.org`) count;
+a repository elsewhere has to be given explicitly. Links to files, releases
 or other paths inside a repository are not treated as repository roots. If no
 supported repository is found, the command fails with a message; provide the
 repository explicitly instead. For publications with only a PMID or PMCID,
@@ -57,7 +60,8 @@ so use a new output directory to collect newly configured checks.
 ## Batch evaluation from CSV
 
 Evaluate every tool in a CSV with `biotoolsID`, `homepage` (repository URL)
-and `dois` columns. Multiple DOIs are comma-separated.
+and `dois` columns. Multiple DOIs are comma-separated. Homepages follow the
+same rules as repositories found in bio.tools entries (see above).
 
 Lizard's complexity and duplicate-code scans run sequentially in separate
 subprocesses for each tool. Each scan has a 300-second timeout and, on Linux,
@@ -386,7 +390,8 @@ so use a new output directory to collect newly configured checks.
 ## Batch evaluation from CSV
 
 Evaluate every tool in a CSV with `biotoolsID`, `homepage` (repository URL)
-and `dois` columns. Multiple DOIs are comma-separated.
+and `dois` columns. Multiple DOIs are comma-separated. Homepages follow the
+same rules as repositories found in bio.tools entries (see above).
 
 ```bash
 maturity-meter batch "results/bio.tools entries - github_gitlab_tools_with_publications.csv" \

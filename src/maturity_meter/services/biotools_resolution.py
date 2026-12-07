@@ -12,8 +12,13 @@ from maturity_meter.external import (
     EuropePMCIngestor,
     EuropePMCNotFoundError,
 )
-from maturity_meter.models import EvaluationRequest, SuppliedData, normalize_doi
-from maturity_meter.services.repository_urls import repository_url
+from maturity_meter.models import (
+    EvaluationRequest,
+    SuppliedData,
+    is_known_forge,
+    normalize_doi,
+    repository_root,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,9 +55,12 @@ async def _entry(identifier: str, supplied: SuppliedData) -> dict[str, Any]:
     return entry
 
 
-def _repository_candidate(url: str) -> str | None:
+def _repository_candidate(url: Any) -> str | None:
+    """The repository root ``url`` points to, if on a GitHub or GitLab host."""
+    if not isinstance(url, str) or not is_known_forge(url):
+        return None
     try:
-        return repository_url(url)
+        return repository_root(url)
     except ValueError:
         return None
 
@@ -61,26 +69,23 @@ def _repository(identifier: str, entry: dict[str, Any]) -> str:
     """The first GitHub or GitLab repository root in the entry.
 
     The homepage is checked first, then the links and downloads in their
-    listed order.
+    listed order. Only GitHub and recognisable GitLab hosts count (see
+    :func:`~maturity_meter.models.is_known_forge`), since bio.tools links
+    also point to project websites and other forges.
     """
-    candidates: list[Any] = [entry.get("homepage")]
+    candidates: list[str | None] = [_repository_candidate(entry.get("homepage"))]
     for field in ("link", "download"):
         links = entry.get(field) or []
         if not isinstance(links, list):
             raise BiotoolsResolutionError(
                 f"Invalid {field} in bio.tools entry {identifier!r}"
             )
-        candidates.extend(link.get("url") for link in links if isinstance(link, dict))
-    repository = next(
-        (
-            candidate
-            for value in candidates
-            if isinstance(value, str)
-            for candidate in [_repository_candidate(value)]
-            if candidate is not None
-        ),
-        None,
-    )
+        candidates.extend(
+            _repository_candidate(link.get("url"))
+            for link in links
+            if isinstance(link, dict)
+        )
+    repository = next((c for c in candidates if c is not None), None)
     if repository is None:
         raise BiotoolsResolutionError(
             f"No supported GitHub or GitLab repository root in bio.tools entry "

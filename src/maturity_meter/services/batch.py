@@ -46,11 +46,16 @@ from maturity_meter.config import get_settings
 from maturity_meter.external.http import get_json, shared_client
 from maturity_meter.external.ingestors.resqui import plugin_count, shared_limit
 from maturity_meter.logging_config import LOG_FORMAT
-from maturity_meter.models import EvaluationRequest, IngestedData
+from maturity_meter.models import (
+    EvaluationRequest,
+    IngestedData,
+    NotRepositoryRootError,
+    is_known_forge,
+    repository_root,
+)
 from maturity_meter.services.biotools_resolution import resolve_biotools
 from maturity_meter.services.ingestion import ingest
 from maturity_meter.services.processing import score
-from maturity_meter.services.repository_urls import SkippedURL, repository_url
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +187,7 @@ def parse_row(row_number: int, row: dict[str, str | None]) -> BatchItem:
 
     Raises
     ------
-    SkippedURL
+    NotRepositoryRootError
         If the homepage points inside a repository.
     ValueError
         If the bio.tools ID, homepage or a DOI is invalid.
@@ -190,7 +195,10 @@ def parse_row(row_number: int, row: dict[str, str | None]) -> BatchItem:
     biotools_id = (row.get("biotoolsID") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", biotools_id):
         raise ValueError(f"invalid bio.tools ID: {biotools_id!r}")
-    repository = repository_url(row.get("homepage") or "")
+    homepage = row.get("homepage") or ""
+    if not is_known_forge(homepage):
+        raise ValueError(f"not a GitHub or GitLab repository URL: {homepage!r}")
+    repository = repository_root(homepage)
     dois = [doi.strip() for doi in (row.get("dois") or "").split(",") if doi.strip()]
     for doi in dois:
         if not re.fullmatch(r"10\.\d{4,9}/\S+", _DOI_PREFIX.sub("", doi)):
@@ -234,7 +242,7 @@ def read_csv(path: Path) -> list[BatchRow]:
         for row_number, row in enumerate(reader, 2):
             try:
                 rows.append(BatchRow(row_number, item=parse_row(row_number, row)))
-            except SkippedURL as error:
+            except NotRepositoryRootError as error:
                 rows.append(BatchRow(row_number, skipped=str(error)))
             except ValueError as error:
                 rows.append(BatchRow(row_number, error=str(error)))

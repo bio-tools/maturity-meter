@@ -276,6 +276,77 @@ class EvaluationRequest(BaseModel):
         return self.repo_path.rsplit("/", 1)[1]
 
 
+class NotRepositoryRootError(ValueError):
+    """The URL points inside a repository (e.g. its releases), not to its root."""
+
+
+def repository_root(url: str) -> str:
+    """Validate that ``url`` is the root of a repository, and canonicalize it.
+
+    The URL must be accepted by :meth:`EvaluationRequest.normalize_repository`
+    and point to the repository itself: ``owner/repo`` on GitHub, and a path
+    without GitLab's ``/-/`` separator (which starts pages inside a project)
+    on any other host. A URL inside a repository is not taken to mean the
+    enclosing repository, which may not be the right one.
+
+    Parameters
+    ----------
+    url : str
+        Repository URL, e.g. a bio.tools homepage.
+
+    Returns
+    -------
+    str
+        The canonical repository URL.
+
+    Raises
+    ------
+    NotRepositoryRootError
+        If the URL points inside a repository.
+    ValueError
+        If the URL is not a repository URL, or has a query or fragment.
+    """
+    parsed = urlparse(url.strip())
+    if parsed.query or parsed.fragment:
+        raise ValueError(f"Repository URL must not have a query or fragment: {url!r}")
+    canonical = EvaluationRequest.normalize_repository(url)
+    parsed = urlparse(canonical)
+    parts = parsed.path.strip("/").split("/")
+    if parsed.hostname == "github.com" and len(parts) != 2:
+        raise NotRepositoryRootError(
+            f"GitHub URL has a path beyond the repository: {url!r}"
+        )
+    if "-" in parts:
+        raise NotRepositoryRootError(f"GitLab URL points inside a repository: {url!r}")
+    return canonical
+
+
+def is_known_forge(url: str) -> bool:
+    """Whether ``url`` is on a host recognisably running GitHub or GitLab.
+
+    :class:`EvaluationRequest` treats every host except ``github.com`` as a
+    GitLab instance, which suits a URL given as a repository. A URL found in
+    metadata (e.g. a bio.tools homepage) can be any website, so it is only
+    taken as a repository on ``github.com`` or on a host with a ``gitlab``
+    label: ``gitlab.com`` and self-hosted instances such as
+    ``gitlab.example.org`` (but not GitLab Pages sites, ``*.gitlab.io``).
+
+    Parameters
+    ----------
+    url : str
+        Any URL.
+
+    Returns
+    -------
+    bool
+        True for a recognised GitHub or GitLab host.
+    """
+    host = (urlparse(url.strip()).hostname or "").lower().removeprefix("www.")
+    if host == "github.com":
+        return True
+    return "gitlab" in host.split(".") and not host.endswith(".gitlab.io")
+
+
 @dataclass(frozen=True)
 class IngestedData:
     """Raw external metadata collected for one :class:`EvaluationRequest`.

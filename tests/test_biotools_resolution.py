@@ -67,6 +67,17 @@ def test_supplied_entry_is_reused_and_homepage_first(monkeypatch):
     assert request.repository == "https://gitlab.com/a/sub/project"
 
 
+def test_self_hosted_gitlab_is_found_and_websites_are_not():
+    record = {
+        "homepage": "https://www.example.org/software/tool",
+        "link": [{"url": "https://gitlab.lcsb.uni.lu/group/tool"}],
+    }
+    request = asyncio.run(
+        resolve_biotools("example", data=SuppliedData(biotools=record))
+    )
+    assert request.repository == "https://gitlab.lcsb.uni.lu/group/tool"
+
+
 @pytest.mark.parametrize(
     ("record", "message"),
     [
