@@ -68,6 +68,7 @@ counts in both.
 | `package_availability` | **published package**: Bioconda and Debian Med (RSEc), OpenEBench packages, OpenSSF Scorecard · **packaging recipe**: conda recipe, Python packaging file |
 | `containerization` | shared with FAIRness |
 | `workflow_integration` | Galaxy (RSEc), Galaxy service link (bio.tools), Snakemake/Nextflow/CWL/WDL files |
+| `environment_files` | conda environment (`environment.yml` and variants, conda-lock, pixi, Snakemake `envs/`), other environment files (lock files such as `poetry.lock`, `uv.lock`, `renv.lock`, `Manifest.toml`, `package-lock.json`, `Cargo.lock`; Spack, Nix, Guix) |
 | `dependency_management` | OpenSSF Scorecard, Dependabot/Renovate configuration (shared with Security) |
 
 ### Maintainability
@@ -201,7 +202,7 @@ dimension, which is its weight:
 | Dimension | Essential | Important | Supporting |
 |---|---|---|---|
 | FAIRness | `licensing`, `source_availability`, `documentation` | `persistent_identifier`, `releases_and_versioning`, `machine_readable_metadata`, `registry_listing`, `citation_and_credit`, `installation_instructions`, `software_tests` | `source_archival`, `binary_distribution`, `publications`, `issue_tracking`, `project_website`, `contribution_and_governance`, `containerization` |
-| Compatibility | — | `input_formats`, `output_formats`, `package_availability`, `containerization` | `workflow_integration`, `dependency_management` |
+| Compatibility | — | `input_formats`, `output_formats`, `package_availability`, `containerization`, `environment_files` | `workflow_integration`, `dependency_management` |
 | Maintainability | — | `continuous_integration`, `releases_and_versioning`, `requirements_specified` | `avg_ccn`, `duplicate_rate`, `linting` |
 | Scientific impact | — | `fwci`, `citation_count` | `star_count`, `fork_count` |
 | Security | `vulnerability_management` | `change_control`, `repository_hygiene`, `dependency_management` | `security_testing` |

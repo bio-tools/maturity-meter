@@ -1,5 +1,5 @@
 """Repository file patterns the metrics look for (manifests, build and
-linter configuration, tests, containers and packages)."""
+linter configuration, tests, containers, packages and environments)."""
 
 from pathlib import PurePosixPath
 
@@ -80,6 +80,82 @@ CI_CONFIG_DIRS = (".github/workflows/", ".circleci/", ".woodpecker/")
 
 # Python packaging files (a package can be built from the repository).
 PYTHON_PACKAGING_FILES = {"pyproject.toml", "setup.py", "setup.cfg"}
+
+
+# Conda environment files (conda, mamba, micromamba, conda-lock, pixi).
+CONDA_ENVIRONMENT_FILES = {
+    "environment.yml", "environment.yaml", "conda.yml", "conda.yaml",
+    "conda-lock.yml", "conda-lock.yaml", "pixi.toml", "pixi.lock",
+}  # fmt: skip
+
+
+def is_conda_environment_file(path: str) -> bool:
+    """A conda environment file: a known name (see CONDA_ENVIRONMENT_FILES), a
+    variant such as ``environment-dev.yml`` or ``linux.conda-lock.yml``, or a
+    YAML file in an ``envs`` directory (Snakemake's per-rule environments)."""
+    pure = PurePosixPath(path)
+    name = pure.name
+    yaml = name.endswith((".yml", ".yaml"))
+    return (
+        name in CONDA_ENVIRONMENT_FILES
+        or (yaml and name.startswith(("environment-", "environment_", "environment.")))
+        or name.endswith((".conda-lock.yml", ".conda-lock.yaml"))
+        or (yaml and pure.parent.name == "envs")
+    )
+
+
+# Other files that define or pin the software's environment: lock files and
+# environment definitions of other package and environment managers. A plain
+# dependency manifest (e.g. requirements.txt, DESCRIPTION) only declares the
+# dependencies and counts towards requirements_specified instead.
+ENVIRONMENT_FILES = {
+    # Python
+    "poetry.lock", "uv.lock", "pdm.lock", "pipfile", "pipfile.lock",
+    "pylock.toml", "requirements.lock", "requirements-dev.lock",
+    "constraints.txt",
+    # R
+    "renv.lock", "packrat.lock",
+    # Julia
+    "manifest.toml", "juliamanifest.toml",
+    # JavaScript and TypeScript
+    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+    "bun.lock", "bun.lockb", "deno.lock",
+    # Rust, Go
+    "cargo.lock", "go.sum", "go.work.sum",
+    # Java and JVM
+    "gradle.lockfile",
+    # Ruby, PHP, Perl
+    "gemfile.lock", "composer.lock", "cpanfile.snapshot",
+    # Haskell
+    "stack.yaml.lock", "cabal.project.freeze",
+    # Other languages
+    "mix.lock", "rebar.lock", "pubspec.lock", "package.resolved",
+    "packages.lock.json", "shard.lock", "nimble.lock",
+    # C and C++
+    "conan.lock",
+    # Build systems
+    "module.bazel.lock",
+    # Spack (HPC)
+    "spack.yaml", "spack.lock",
+    # Nix and Guix
+    "flake.nix", "flake.lock", "shell.nix", "default.nix",
+    "manifest.scm", "channels.scm", "guix.scm",
+    # Devbox
+    "devbox.json", "devbox.lock",
+}  # fmt: skip
+
+
+def is_environment_file(path: str) -> bool:
+    """A non-conda environment file: a known name (see ENVIRONMENT_FILES) or a
+    variant such as ``pylock.dev.toml``, ``Manifest-v1.11.toml`` (Julia) or
+    ``tool.opam.locked``."""
+    name = PurePosixPath(path).name
+    return (
+        name in ENVIRONMENT_FILES
+        or (name.startswith("pylock.") and name.endswith(".toml"))
+        or (name.startswith("manifest-v") and name.endswith(".toml"))
+        or name.endswith(".opam.locked")
+    )
 
 
 def is_ci_config(path: str) -> bool:

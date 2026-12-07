@@ -11,11 +11,13 @@ from maturity_meter.components.shared import (
 )
 
 from .distribution import package_availability, workflow_integration
+from .environment import environment_files
 from .formats import input_formats, output_formats
 
 __all__ = [
     "containerization",
     "dependency_management",
+    "environment_files",
     "input_formats",
     "output_formats",
     "package_availability",

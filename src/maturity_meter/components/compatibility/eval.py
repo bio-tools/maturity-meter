@@ -5,6 +5,7 @@ from maturity_meter.models import DimensionResult, IngestedData
 from .metrics import (
     containerization,
     dependency_management,
+    environment_files,
     input_formats,
     output_formats,
     package_availability,
@@ -19,6 +20,7 @@ def eval(data: IngestedData) -> DimensionResult:
         package_availability(data),
         containerization(data),
         workflow_integration(data),
+        environment_files(data),
         dependency_management(data),
     ]
     return aggregate_dimension(metrics, IMPORTANCE["compatibility"])
