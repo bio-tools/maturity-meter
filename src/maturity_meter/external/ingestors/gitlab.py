@@ -8,36 +8,38 @@ import logging
 from typing import Any, cast
 from urllib.parse import quote
 
-from maturity_meter.config import get_settings
 from maturity_meter.external.http import get_json, get_json_optional, get_pages
 from maturity_meter.external.protocols import Ingestor
 
 logger = logging.getLogger(__name__)
 
 
-def get_gitlab_headers(host: str = "gitlab.com") -> dict[str, str]:
+def get_gitlab_headers(
+    host: str = "gitlab.com", token: str | None = None
+) -> dict[str, str]:
     """
     Construct headers for GitLab API requests.
 
-    The ``PRIVATE-TOKEN`` header is only included for ``gitlab.com`` and only
-    when a token is configured via ``MATURITY_METER_GITLAB_TOKEN``. The token is
-    never sent to other hosts, since any GitLab instance can be requested.
+    The ``PRIVATE-TOKEN`` header is only included for ``gitlab.com``. The
+    token is never sent to other hosts, since any GitLab instance can be
+    requested.
 
     Parameters
     ----------
     host : str, default="gitlab.com"
         GitLab instance the request is for.
+    token : str | None, optional
+        gitlab.com token.
 
     Returns
     -------
     dict
-        A dictionary containing the accept header and, if configured, the
-        token header.
+        A dictionary containing the accept header and, for gitlab.com with a
+        token, the token header.
     """
     headers = {"Accept": "application/json"}
-    token = get_settings().gitlab_token
-    if token is not None and host == "gitlab.com":
-        headers["PRIVATE-TOKEN"] = token.get_secret_value()
+    if token and host == "gitlab.com":
+        headers["PRIVATE-TOKEN"] = token
     return headers
 
 
@@ -60,10 +62,20 @@ class GitLabIngestor(Ingestor):
         Project name.
     host : str, default="gitlab.com"
         GitLab instance hosting the project (gitlab.com or self-hosted).
+    token : str | None, optional
+        gitlab.com token; never sent to other hosts.
     """
 
-    def __init__(self, owner: str, repo: str, host: str = "gitlab.com"):
+    def __init__(
+        self,
+        owner: str,
+        repo: str,
+        host: str = "gitlab.com",
+        *,
+        token: str | None = None,
+    ):
         self.host = host
+        self.token = token
         self.api_base = f"https://{host}/api/v4"
 
         self.owner = owner
@@ -78,7 +90,7 @@ class GitLabIngestor(Ingestor):
         return await get_json(
             url,
             params=params,
-            headers=get_gitlab_headers(self.host),
+            headers=get_gitlab_headers(self.host, self.token),
             follow_redirects=True,
         )
 
@@ -97,7 +109,7 @@ class GitLabIngestor(Ingestor):
         data = await get_json_optional(
             url,
             params=params,
-            headers=get_gitlab_headers(self.host),
+            headers=get_gitlab_headers(self.host, self.token),
             follow_redirects=True,
             missing=missing,
         )
@@ -118,7 +130,7 @@ class GitLabIngestor(Ingestor):
             params=params,
             per_page=PER_PAGE,
             max_pages=max_pages,
-            headers=get_gitlab_headers(self.host),
+            headers=get_gitlab_headers(self.host, self.token),
             missing=(403, 404),
         )
         if data is None:

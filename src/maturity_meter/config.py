@@ -76,7 +76,7 @@ class Settings(BaseSettings):
     openalex_api_key: SecretStr | None = None
     resqui_parallel: int | None = Field(default=None, ge=1)
     batch_jobs: int = Field(default=4, ge=1)
-    lizard_memory_mib: int = Field(default=1024, ge=1)
+    lizard_memory_mib: int = Field(default=2048, ge=1)
     lizard_timeout_seconds: int = Field(default=300, ge=1)
     viz_dir: Path | None = None
 

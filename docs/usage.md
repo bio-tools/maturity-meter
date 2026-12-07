@@ -78,7 +78,7 @@ and DOIs are validated as for `evaluate`.
 
 Lizard's complexity and duplicate-code scans run sequentially in separate
 subprocesses for each tool. Each scan has a 300-second timeout and, on Linux,
-a 1,024 MiB address-space limit. Override these in `.env` with
+a 2,048 MiB address-space limit. Override these in `.env` with
 `MATURITY_METER_LIZARD_TIMEOUT_SECONDS` and `MATURITY_METER_LIZARD_MEMORY_MIB`.
 If the complexity scan fails, the evaluation continues without code metrics.
 If only the duplicate-code scan fails, the complexity metrics are kept.

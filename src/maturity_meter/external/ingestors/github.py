@@ -11,30 +11,30 @@ from typing import Any, cast
 
 import httpx
 
-from maturity_meter.config import get_settings
 from maturity_meter.external.http import get_json, get_json_optional, get_pages
 from maturity_meter.external.protocols import Ingestor
 
 logger = logging.getLogger(__name__)
 
 
-def get_github_headers() -> dict[str, str]:
+def get_github_headers(token: str | None = None) -> dict[str, str]:
     """
     Construct headers for GitHub API requests.
 
-    The ``Authorization`` header is only included when a token is configured
-    via ``MATURITY_METER_GITHUB_TOKEN``.
+    Parameters
+    ----------
+    token : str | None, optional
+        GitHub token; without one, requests are anonymous (60 an hour).
 
     Returns
     -------
     dict
-        A dictionary containing the accept header and, if configured, the
+        A dictionary containing the accept header and, with a token, the
         authorization header.
     """
     headers = {"Accept": "application/vnd.github+json"}
-    token = get_settings().github_token
-    if token is not None:
-        headers["Authorization"] = f"Bearer {token.get_secret_value()}"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     return headers
 
 
@@ -49,19 +49,28 @@ _VERSION_HEADER = {"X-GitHub-Api-Version": "2022-11-28"}
 class GitHubIngestor(Ingestor):
     """
     Ingest GitHub repository metadata via the GitHub REST API (raw JSON).
+
+    Parameters
+    ----------
+    owner : str
+        Repository owner.
+    repo : str
+        Repository name.
+    token : str | None, optional
+        GitHub token; without one, requests are anonymous (60 an hour).
     """
 
-    def __init__(self, owner: str, repo: str):
+    def __init__(self, owner: str, repo: str, *, token: str | None = None):
         self.api_base = "https://api.github.com"
 
         self.owner = owner
         self.repo = repo
+        self.token = token
 
-    @staticmethod
-    def _headers(extra: dict[str, str] | None = None) -> dict[str, str]:
+    def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         """Auth headers, asking for topics in the repo payload as well."""
         # The mercy preview still matters in practice for topics.
-        base = get_github_headers()
+        base = get_github_headers(self.token)
         accept = base.get("Accept", "application/vnd.github+json")
         return {
             **base,
