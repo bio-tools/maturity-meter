@@ -1,4 +1,4 @@
-"""Compatibility metrics on data formats (bio.tools + EDAM)."""
+"""Compatibility metrics on data formats (bio.tools)."""
 
 from maturity_meter.models import IngestedData, MetricResult
 
@@ -16,80 +16,59 @@ def _formats(data: IngestedData, direction: str) -> list[str]:
     return list(iris)
 
 
-def _format_share(data: IngestedData, direction: str) -> MetricResult:
-    """Share of the inputs' or outputs' formats that are specific EDAM terms."""
+def _format_presence(data: IngestedData, direction: str) -> MetricResult:
+    """Whether the bio.tools entry names any format for its inputs or outputs."""
     name = f"{direction}_formats"
     if data.biotools is None:
         return MetricResult(name=name, value=None, note=_NO_BIOTOOLS)
-    iris = _formats(data, direction)
-    if not iris:
+    count = len(_formats(data, direction))
+    if not count:
         return MetricResult(
             name=name,
-            value=None,
+            value=0.0,
             note=f"bio.tools lists no {direction} formats.",
             suggestions=[f"Annotate the {direction} formats in bio.tools with EDAM."],
         )
-    terms = {iri: data.edam.get(iri) for iri in iris}
-    known = {iri: term for iri, term in terms.items() if term is not None}
-    if not known:
-        return MetricResult(
-            name=name, value=None, note="The formats could not be looked up in EDAM."
-        )
-    # A leaf term is a specific format (e.g. BAM); a term with children is a
-    # broad class (e.g. "Sequence format"). Obsolete terms are not specific.
-    specific = [
-        iri
-        for iri, term in known.items()
-        if term.get("has_children") is False and not term.get("is_obsolete")
-    ]
-    value = len(specific) / len(known)
-    broad = [str(known[iri].get("label")) for iri in known if iri not in specific]
     return MetricResult(
         name=name,
-        value=value,
-        note=(
-            f"{len(specific)} of {len(known)} {direction} formats are specific "
-            "EDAM terms"
-            + (f"; broad or obsolete: {', '.join(broad)}" if broad else "")
-            + "."
-        ),
-        suggestions=[]
-        if value == 1
-        else [f"Use specific EDAM formats for the {direction}s instead of broad ones."],
+        value=1.0,
+        note=f"bio.tools lists {count} {direction} format{'s' * (count != 1)}.",
     )
 
 
 def input_formats(data: IngestedData) -> MetricResult:
-    """Share of the input formats that are specific EDAM terms (leaf nodes).
+    """Whether bio.tools names the formats of the software's inputs.
 
     Parameters
     ----------
     data : IngestedData
-        Ingested data; uses the bio.tools functions' inputs and their EDAM
-        terms.
+        Ingested data; uses the EDAM formats of the bio.tools functions'
+        inputs.
 
     Returns
     -------
     MetricResult
-        The share in [0, 1], or ``value=None`` without a bio.tools entry,
-        formats or EDAM terms.
+        1 if bio.tools lists at least one input format, 0 if it lists none
+        (also when it lists no inputs), or ``value=None`` without a bio.tools
+        entry.
     """
-    return _format_share(data, "input")
+    return _format_presence(data, "input")
 
 
 def output_formats(data: IngestedData) -> MetricResult:
-    """Share of the output formats that are specific EDAM terms (leaf nodes).
+    """Whether bio.tools names the formats of the software's outputs.
 
     Parameters
     ----------
     data : IngestedData
-        Ingested data; uses the bio.tools functions' outputs and their EDAM
-        terms.
+        Ingested data; uses the EDAM formats of the bio.tools functions'
+        outputs.
 
     Returns
     -------
     MetricResult
-        The share in [0, 1], or ``value=None`` without a bio.tools entry,
-        formats or EDAM terms.
+        1 if bio.tools lists at least one output format, 0 if it lists none
+        (also when it lists no outputs), or ``value=None`` without a bio.tools
+        entry.
     """
-    return _format_share(data, "output")
+    return _format_presence(data, "output")

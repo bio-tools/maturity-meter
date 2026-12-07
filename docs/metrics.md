@@ -64,7 +64,7 @@ counts in both.
 
 | Metric | Aspects: sources |
 |---|---|
-| `input_formats`, `output_formats` | share of the bio.tools formats that are specific EDAM terms |
+| `input_formats`, `output_formats` | whether bio.tools lists any input (or output) format |
 | `package_availability` | **published package**: Bioconda and Debian Med (RSEc), OpenEBench packages, OpenSSF Scorecard · **packaging recipe**: conda recipe, Python packaging file |
 | `containerization` | shared with FAIRness |
 | `workflow_integration` | Galaxy (RSEc), Galaxy service link (bio.tools), Snakemake/Nextflow/CWL/WDL files |
@@ -128,7 +128,6 @@ reference points (e.g. at roughly the top 5-10%).
 | Contributor diversity (inverse Simpson index D) | `1 - 1/D` (Gini-Simpson index) | The probability that two random commits are by different people: 0 for one developer, 0.5 for two equal ones. |
 | Average cyclomatic complexity | 1 at 1, 0 at 10, linear | 10 per function is McCabe's and NIST's recommended maximum; an average at that maximum scores 0. |
 | Duplicated code (%) | 1 up to 3%, 0 at 100%, linear | SonarQube's recommended quality gate ("Sonar way") allows at most [3% duplicated lines](https://docs.sonarsource.com/sonarqube-server/2025.3/quality-standards-administration/managing-quality-gates/introduction-to-quality-gates). |
-| Share of EDAM leaf formats | used as is | Already a share in [0, 1]. |
 | FAIR-Checker scores | NO 0, WEAK 0.5, STRONG 1 | FAIR-Checker's own three levels. |
 
 ## Reconciliation

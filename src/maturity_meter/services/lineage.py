@@ -205,8 +205,8 @@ class _RecordingDict(dict[str, Any]):
         """Path of ``key``; identifier-like keys collapse to ``[*]``.
 
         Keys containing ``/`` or ``:`` (DOIs, IRIs, URLs) identify one item of
-        a per-item mapping, so ``edam.get(iri)`` is recorded like iterating
-        ``edam``, not as one path per IRI.
+        a per-item mapping, so ``openalex.get(doi)`` is recorded like iterating
+        ``openalex``, not as one path per DOI.
         """
         text = str(key)
         if "/" in text or ":" in text:

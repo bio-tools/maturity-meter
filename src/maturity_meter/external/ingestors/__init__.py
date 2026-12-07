@@ -4,7 +4,6 @@ Ingestors: one module per external source, each fetching raw metadata.
 
 from .biotools import BiotoolsIngestor
 from .code_metrics import CodeMetricsError, CodeMetricsIngestor
-from .edam import EDAMIngestor, formats_in_biotools
 from .europe_pmc import EuropePMCIngestor, EuropePMCNotFoundError
 from .fairchecker import FairCheckerError, FairCheckerIngestor
 from .github import GitHubIngestor
@@ -18,7 +17,6 @@ __all__ = [
     "BiotoolsIngestor",
     "CodeMetricsError",
     "CodeMetricsIngestor",
-    "EDAMIngestor",
     "EuropePMCIngestor",
     "EuropePMCNotFoundError",
     "FairCheckerError",
@@ -30,5 +28,4 @@ __all__ = [
     "RSEcIngestor",
     "ResquiError",
     "ResquiIngestor",
-    "formats_in_biotools",
 ]
