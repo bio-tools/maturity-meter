@@ -335,13 +335,21 @@ def test_batch_ids_resolve_and_resume(tmp_path, monkeypatch):
     assert len(seen) == 2
 
 
-def test_id_file_invalid_duplicate_and_empty(tmp_path):
+def test_id_file_invalid_duplicate_and_empty(tmp_path, monkeypatch):
     source = tmp_path / "ids.txt"
-    source.write_text("one\nONE\n../bad\n")
+    source.write_text("one\n\n../bad\n")
     rows = batch.read_ids(source)
-    assert rows[0].item is not None
-    assert "duplicate" in rows[1].error
-    assert "Invalid bio.tools ID" in rows[2].error
+    assert [row.row for row in rows] == [1, 3]
+    assert rows[0].item.request.biotools_id == "one"
+    assert rows[0].item.request.repository is None
+    assert "Invalid bio.tools ID" in rows[1].error
+    # Duplicates are reported by the batch, as for a CSV.
+    source.write_text("one\nONE\n")
+    monkeypatch.setattr(batch, "get_settings", lambda: Settings(_env_file=None))
+    plan = CliRunner().invoke(
+        app, ["batch", str(source), "--ids", "-o", str(tmp_path / "out"), "--dry-run"]
+    )
+    assert "duplicate bio.tools ID: 'ONE'" in plan.output
     source.write_text("\n")
-    with pytest.raises(ValueError, match="no bio.tools IDs"):
+    with pytest.raises(ValueError, match="contains no tools"):
         batch.read_ids(source)

@@ -161,7 +161,7 @@ def test_invalid_doi_is_reported_in_dry_run(tmp_path, requests):
     write_csv(source, [row("one", "https://github.com/a/b", "invalid")])
     result = run_batch(source, tmp_path / "out", "--dry-run")
     assert result.exit_code == 1
-    assert "invalid DOI" in result.stderr
+    assert "Invalid DOI" in result.stderr
 
 
 def test_fill_missing_fetches_only_what_saved_data_lacks(tmp_path, requests):
@@ -252,3 +252,40 @@ def test_number_prefix_in_id_does_not_conflict_with_other_tool(tmp_path, request
     assert result.exit_code == 0, result.output
     assert "from saved data: 1" in result.output
     assert requests == []
+
+
+def test_any_combination_of_columns(tmp_path, requests, monkeypatch):
+    async def entry(self):
+        return {"homepage": "https://github.com/from/biotools"}
+
+    monkeypatch.setattr(
+        "maturity_meter.services.biotools_resolution.BiotoolsIngestor.fetch", entry
+    )
+    source = tmp_path / "input.csv"
+    with source.open("w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=["biotoolsID", "homepage"])
+        writer.writeheader()
+        writer.writerows(
+            [
+                {"biotoolsID": "given", "homepage": "https://github.com/a/b"},
+                {"biotoolsID": "resolved", "homepage": ""},
+                {"biotoolsID": "", "homepage": "https://github.com/a/c"},
+            ]
+        )
+    result = run_batch(source, tmp_path / "out")
+    assert result.exit_code == 1  # the row without an ID
+    assert "row 4: A bio.tools ID is required" in result.stderr
+    assert sorted(request.repository for request in requests) == [
+        "https://github.com/a/b",
+        "https://github.com/from/biotools",
+    ]
+
+
+def test_csv_needs_an_id_column_and_rows(tmp_path):
+    source = tmp_path / "input.csv"
+    source.write_text("homepage\nhttps://github.com/a/b\n")
+    with pytest.raises(ValueError, match="biotoolsID"):
+        batch.read_csv(source)
+    source.write_text("biotoolsID\n")
+    with pytest.raises(ValueError, match="contains no tools"):
+        batch.read_csv(source)

@@ -1,7 +1,11 @@
 """Batch evaluation service: evaluate many tools in one process.
 
-Tools come from a bio.tools CSV export with ``biotoolsID``, ``homepage``
-(repository URL) and ``dois`` (comma-separated) columns. Each tool's ingested
+Tools come from a CSV with a ``biotoolsID`` column and optional ``homepage``
+(repository URL) and ``dois`` (comma-separated) columns, or from a text file
+with one bio.tools ID per line. Either way, each tool becomes an
+:class:`~maturity_meter.models.EvaluationRequest`, validated by the model, and
+a tool without a repository has it resolved from bio.tools, like every
+evaluation. Each tool's ingested
 data is saved as soon as it is complete, then scored, and its result saved.
 Tools that already have a data file are not fetched again: their saved data is
 scored (or, on request, only their missing sources are fetched), so an
@@ -33,7 +37,7 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,28 +66,29 @@ logger = logging.getLogger(__name__)
 # GitHub requests that must be left before a GitHub tool starts; one tool's
 # sources and resqui checks (Scorecard in particular) can use hundreds.
 GITHUB_RESERVE = 500
-REQUIRED_COLUMNS = frozenset({"biotoolsID", "homepage", "dois"})
-_DOI_PREFIX = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:)", re.IGNORECASE)
+REQUIRED_COLUMNS = frozenset({"biotoolsID"})
 
 
 @dataclass(frozen=True)
 class BatchItem:
-    """One valid CSV row, ready to evaluate.
+    """One valid input row, ready to evaluate.
 
     Attributes
     ----------
     row : int
-        CSV line number (the header is line 1).
-    biotools_id : str
-        bio.tools identifier.
+        Line number in the input file (a CSV's header is line 1).
     request : EvaluationRequest
-        Evaluation request for the tool; from an ID file, it has only the
-        bio.tools ID, and the repository is resolved when it is evaluated.
+        Evaluation request for the tool, always with its bio.tools ID; without
+        a repository, it is resolved from bio.tools when evaluated.
     """
 
     row: int
-    biotools_id: str
     request: EvaluationRequest
+
+    @property
+    def biotools_id(self) -> str:
+        """bio.tools identifier, which names the tool's files."""
+        return self.request.biotools_id or ""
 
     @property
     def stem(self) -> str:
@@ -103,7 +108,7 @@ class BatchRow:
     Attributes
     ----------
     row : int
-        CSV line number (the header is line 1).
+        Line number in the input file (a CSV's header is line 1).
     item : BatchItem | None
         The tool to evaluate, if the row is valid.
     skipped : str | None
@@ -176,15 +181,27 @@ class BatchSummary:
     failed: int = 0
 
 
+def _validation_message(error: ValidationError) -> str:
+    """The messages of a validation error, without Pydantic's decoration."""
+    return "; ".join(
+        str(detail["msg"]).removeprefix("Value error, ") for detail in error.errors()
+    )
+
+
 def parse_row(row_number: int, row: dict[str, str | None]) -> BatchItem:
-    """Validate one CSV row and turn it into a batch item.
+    """Validate one input row and turn it into a batch item.
+
+    Only the bio.tools ID is required, since it names the tool's files. The
+    homepage is the tool's repository, if given (blank: resolved from
+    bio.tools); DOIs are comma-separated. The ID and DOIs are validated and
+    normalized by :class:`~maturity_meter.models.EvaluationRequest`.
 
     Parameters
     ----------
     row_number : int
-        CSV line number.
+        Line number in the input file.
     row : dict
-        The row, by column name.
+        The row, by column name (``biotoolsID``, ``homepage``, ``dois``).
 
     Returns
     -------
@@ -196,35 +213,49 @@ def parse_row(row_number: int, row: dict[str, str | None]) -> BatchItem:
     NotRepositoryRootError
         If the homepage points inside a repository.
     ValueError
-        If the bio.tools ID, homepage or a DOI is invalid.
+        If the bio.tools ID is missing or invalid, the homepage is not a
+        GitHub or GitLab repository, or a DOI is invalid.
     """
     biotools_id = (row.get("biotoolsID") or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", biotools_id):
-        raise ValueError(f"invalid bio.tools ID: {biotools_id!r}")
-    homepage = row.get("homepage") or ""
-    if not is_known_forge(homepage):
-        raise ValueError(f"not a GitHub or GitLab repository URL: {homepage!r}")
-    repository = repository_root(homepage)
+    if not biotools_id:
+        raise ValueError("A bio.tools ID is required")
+    homepage = (row.get("homepage") or "").strip()
+    repository = None
+    if homepage:
+        if not is_known_forge(homepage):
+            raise ValueError(f"Not a GitHub or GitLab repository URL: {homepage!r}")
+        repository = repository_root(homepage)
     dois = [doi.strip() for doi in (row.get("dois") or "").split(",") if doi.strip()]
-    for doi in dois:
-        if not re.fullmatch(r"10\.\d{4,9}/\S+", _DOI_PREFIX.sub("", doi)):
-            raise ValueError(f"invalid DOI: {doi!r}")
     try:
         request = EvaluationRequest(
             repository=repository, dois=dois, biotools_id=biotools_id
         )
     except ValidationError as error:
-        raise ValueError(str(error)) from error
-    return BatchItem(row_number, biotools_id, request)
+        raise ValueError(_validation_message(error)) from error
+    return BatchItem(row_number, request)
+
+
+def _parse_rows(rows: Iterable[tuple[int, dict[str, str | None]]]) -> list[BatchRow]:
+    """Parse numbered input rows, keeping why any row is not evaluated."""
+    parsed = []
+    for row_number, row in rows:
+        try:
+            parsed.append(BatchRow(row_number, item=parse_row(row_number, row)))
+        except NotRepositoryRootError as error:
+            parsed.append(BatchRow(row_number, skipped=str(error)))
+        except ValueError as error:
+            parsed.append(BatchRow(row_number, error=str(error)))
+    return parsed
 
 
 def read_csv(path: Path) -> list[BatchRow]:
-    """Read and validate every row of a bio.tools CSV export.
+    """Read and validate every row of a CSV of tools.
 
     Parameters
     ----------
     path : pathlib.Path
-        CSV with ``biotoolsID``, ``homepage`` and ``dois`` columns.
+        CSV with a ``biotoolsID`` column, and optionally ``homepage`` and
+        ``dois`` columns (see :func:`parse_row`).
 
     Returns
     -------
@@ -234,7 +265,7 @@ def read_csv(path: Path) -> list[BatchRow]:
     Raises
     ------
     ValueError
-        If a required column is missing.
+        If the ``biotoolsID`` column is missing or there are no rows.
     OSError, csv.Error
         If the file cannot be read or parsed.
     """
@@ -244,47 +275,43 @@ def read_csv(path: Path) -> list[BatchRow]:
             raise ValueError(
                 f"CSV must contain columns: {', '.join(sorted(REQUIRED_COLUMNS))}"
             )
-        rows = []
-        for row_number, row in enumerate(reader, 2):
-            try:
-                rows.append(BatchRow(row_number, item=parse_row(row_number, row)))
-            except NotRepositoryRootError as error:
-                rows.append(BatchRow(row_number, skipped=str(error)))
-            except ValueError as error:
-                rows.append(BatchRow(row_number, error=str(error)))
-        return rows
+        rows = _parse_rows(enumerate(reader, 2))
+    if not rows:
+        raise ValueError(f"{path} contains no tools")
+    return rows
 
 
 def read_ids(path: Path) -> list[BatchRow]:
-    """Read one bio.tools ID per line, preserving line numbers for messages."""
-    rows = []
-    seen: set[str] = set()
+    """Read and validate a text file with one bio.tools ID per line.
+
+    Each line is a row with only a bio.tools ID (see :func:`parse_row`);
+    blank lines are ignored.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The text file.
+
+    Returns
+    -------
+    list of BatchRow
+        One entry per ID, in file order, numbered by line.
+
+    Raises
+    ------
+    ValueError
+        If there are no IDs.
+    OSError
+        If the file cannot be read.
+    """
     with path.open(encoding="utf-8-sig") as file:
-        for line_number, line in enumerate(file, 1):
-            identifier = line.strip()
-            if not identifier:
-                continue
-            try:
-                identifier = EvaluationRequest.normalize_biotools_id(identifier) or ""
-                if not identifier:
-                    raise ValueError("A bio.tools ID is required")
-                if identifier.casefold() in seen:
-                    raise ValueError(f"duplicate bio.tools ID: {identifier!r}")
-                seen.add(identifier.casefold())
-                rows.append(
-                    BatchRow(
-                        line_number,
-                        item=BatchItem(
-                            line_number,
-                            identifier,
-                            EvaluationRequest(biotools_id=identifier),
-                        ),
-                    )
-                )
-            except ValueError as error:
-                rows.append(BatchRow(line_number, error=str(error)))
+        rows = _parse_rows(
+            (number, {"biotoolsID": line.strip()})
+            for number, line in enumerate(file, 1)
+            if line.strip()
+        )
     if not rows:
-        raise ValueError("ID file contains no bio.tools IDs")
+        raise ValueError(f"{path} contains no tools")
     return rows
 
 
@@ -418,7 +445,7 @@ async def evaluate_batch(
     Parameters
     ----------
     rows : list of BatchRow
-        Rows from :func:`read_csv`.
+        Rows from :func:`read_csv` or :func:`read_ids`.
     output_dir : pathlib.Path
         Directory for the data, result and log files; created if needed.
     jobs : int, optional

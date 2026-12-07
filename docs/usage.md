@@ -68,9 +68,13 @@ so use a new output directory to collect newly configured checks.
 
 ## Batch evaluation from CSV
 
-Evaluate every tool in a CSV with `biotoolsID`, `homepage` (repository URL)
-and `dois` columns. Multiple DOIs are comma-separated. Homepages follow the
-same rules as repositories found in bio.tools entries (see above).
+Evaluate every tool in a CSV with a `biotoolsID` column and optional
+`homepage` (repository URL) and `dois` (comma-separated) columns. Any
+combination works: the bio.tools ID is required, since it names the tool's
+files; a blank or missing homepage is resolved from bio.tools, and DOIs are
+combined with the entry's, as for a single evaluation (see above). Homepages
+follow the same rules as repositories found in bio.tools entries, and IDs
+and DOIs are validated as for `evaluate`.
 
 Lizard's complexity and duplicate-code scans run sequentially in separate
 subprocesses for each tool. Each scan has a 300-second timeout and, on Linux,
@@ -90,8 +94,9 @@ Alternatively, put one bio.tools ID per line in a UTF-8 text file and run:
 maturity-meter batch ids.txt --ids --output-dir results/batch-ids
 ```
 
-Blank lines are ignored; duplicate or invalid IDs are reported as errors.
-The same repository and DOI resolution rules apply as for ID-only evaluation.
+Each line is treated as a CSV row with only a bio.tools ID. Blank lines are
+ignored; invalid IDs, and IDs repeated in the file (in any case), are reported
+as errors, as in a CSV.
 Output files are named after the bio.tools ID. A dry run validates
 the IDs without contacting bio.tools, so repository resolution happens only
 during evaluation. On resume, saved raw data is scored without another lookup;
@@ -398,9 +403,13 @@ so use a new output directory to collect newly configured checks.
 
 ## Batch evaluation from CSV
 
-Evaluate every tool in a CSV with `biotoolsID`, `homepage` (repository URL)
-and `dois` columns. Multiple DOIs are comma-separated. Homepages follow the
-same rules as repositories found in bio.tools entries (see above).
+Evaluate every tool in a CSV with a `biotoolsID` column and optional
+`homepage` (repository URL) and `dois` (comma-separated) columns. Any
+combination works: the bio.tools ID is required, since it names the tool's
+files; a blank or missing homepage is resolved from bio.tools, and DOIs are
+combined with the entry's, as for a single evaluation (see above). Homepages
+follow the same rules as repositories found in bio.tools entries, and IDs
+and DOIs are validated as for `evaluate`.
 
 ```bash
 maturity-meter batch "results/bio.tools entries - github_gitlab_tools_with_publications.csv" \
