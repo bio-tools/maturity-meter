@@ -1,3 +1,5 @@
+"""Tests for the GitHub ingestor."""
+
 import asyncio
 
 import httpx
