@@ -7,8 +7,9 @@ from maturity_meter.components.utils.checks import (
     verdict_metric,
 )
 from maturity_meter.components.utils.files import (
-    PYTHON_PACKAGING_FILES,
+    CONDA_RECIPE_FILES,
     is_bioconda_file,
+    is_packaging_file,
     is_workflow_file,
 )
 from maturity_meter.components.utils.sources import (
@@ -21,17 +22,31 @@ from maturity_meter.components.utils.sources import (
 )
 from maturity_meter.models import IngestedData, MetricResult
 
+# Weights of the published-package sources, as set by the consolidation
+# session: OpenEBench and OpenSSF Scorecard look across package registries,
+# the RSEc entries at one distribution each.
+PUBLISHED_PACKAGE_WEIGHTS = {
+    "Bioconda (RSEc)": 0.15,
+    "Debian Med (RSEc)": 0.15,
+    "OpenEBench packages": 0.35,
+    "OpenSSF Scorecard": 0.35,
+}
+
 
 def package_availability(data: IngestedData) -> MetricResult:
     """Whether the software can be installed with a package manager.
 
     Aspects and their sources:
 
-    - published package (any): Bioconda and Debian Med entries in RSEc,
-      OpenEBench's package check, and OpenSSF Scorecard's
-      ``has_published_package`` check;
-    - packaging recipe (any): a conda recipe (``meta.yaml``) or Python packaging
-      file (``pyproject.toml``, ``setup.py``, ``setup.cfg``) in the repository.
+    - published package (weighted, see ``PUBLISHED_PACKAGE_WEIGHTS``):
+      Bioconda (0.15) and Debian Med (0.15) entries in RSEc, OpenEBench's
+      package check (0.35), and OpenSSF Scorecard's ``has_published_package``
+      check (0.35). A source that could not check is left out and the others'
+      weights renormalised, so it does not lower the score;
+    - packaging recipe (any): a conda recipe (``meta.yaml``, ``recipe.yaml``)
+      or a language packaging file in the repository (e.g. ``pyproject.toml``,
+      R's ``DESCRIPTION``, ``Cargo.toml``, ``package.json``, ``pom.xml``; see
+      :func:`~maturity_meter.components.utils.files.is_packaging_file`).
 
     OEBFAIR's ``has_published_package`` check is not used: it reported "no
     package" for every tool, including Bioconda packages.
@@ -63,17 +78,18 @@ def package_availability(data: IngestedData) -> MetricResult:
                     ),
                 },
                 "Publish a package (e.g. in Bioconda or PyPI).",
+                rule="weighted",
+                weights=PUBLISHED_PACKAGE_WEIGHTS,
             ),
             "packaging recipe": Aspect(
                 {
                     "conda recipe": has_file(
-                        data, lambda f: file_name(f) == "meta.yaml"
+                        data, lambda f: file_name(f) in CONDA_RECIPE_FILES
                     ),
-                    "Python packaging file": has_file(
-                        data, lambda f: file_name(f) in PYTHON_PACKAGING_FILES
-                    ),
+                    "language packaging file": has_file(data, is_packaging_file),
                 },
-                "Add a packaging recipe (e.g. pyproject.toml or a conda recipe).",
+                "Add a packaging recipe (e.g. a conda recipe, pyproject.toml, "
+                "an R DESCRIPTION or Cargo.toml).",
             ),
         },
     )

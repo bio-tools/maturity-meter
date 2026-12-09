@@ -78,8 +78,44 @@ CI_CONFIG_FILES = {
 }  # fmt: skip
 CI_CONFIG_DIRS = (".github/workflows/", ".circleci/", ".woodpecker/")
 
-# Python packaging files (a package can be built from the repository).
-PYTHON_PACKAGING_FILES = {"pyproject.toml", "setup.py", "setup.cfg"}
+# Conda recipes: conda-build's meta.yaml and rattler-build's recipe.yaml.
+CONDA_RECIPE_FILES = {"meta.yaml", "recipe.yaml"}
+
+# Packaging files of language package managers: a package can be built from
+# the repository.
+PACKAGING_FILES = {
+    # Python
+    "pyproject.toml", "setup.py", "setup.cfg",
+    # R (CRAN, Bioconductor)
+    "description",
+    # Julia
+    "project.toml", "juliaproject.toml",
+    # JavaScript and TypeScript
+    "package.json", "deno.json", "jsr.json",
+    # Rust, Go
+    "cargo.toml", "go.mod",
+    # Java and JVM
+    "pom.xml", "build.gradle", "build.gradle.kts", "build.sbt",
+    # Perl, PHP
+    "makefile.pl", "build.pl", "dist.ini", "composer.json",
+    # C and C++
+    "conanfile.py", "conanfile.txt", "vcpkg.json",
+    # Other languages
+    "mix.exs", "pubspec.yaml", "package.swift", "shard.yml", "dune-project",
+}  # fmt: skip
+
+# Packaging files named after the package, by extension: Ruby gems, Haskell
+# Cabal packages, OCaml opam files, Nim packages, NuGet specs, Lua rocks.
+PACKAGING_EXTENSIONS = (
+    ".gemspec", ".cabal", ".opam", ".nimble", ".nuspec", ".rockspec",
+)  # fmt: skip
+
+
+def is_packaging_file(path: str) -> bool:
+    """A language packaging file: a known name (see PACKAGING_FILES) or a
+    file named after the package (see PACKAGING_EXTENSIONS)."""
+    name = PurePosixPath(path).name
+    return name in PACKAGING_FILES or name.endswith(PACKAGING_EXTENSIONS)
 
 
 # Conda environment files (conda, mamba, micromamba, conda-lock, pixi).

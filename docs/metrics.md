@@ -13,7 +13,7 @@ carry one. Each aspect is answered by every source that can:
 
 - each source's raw value is first **scaled** onto [0, 1] (see
   [Scaling](#scaling) below; yes/no answers are already 0 or 1);
-- the sources answering one aspect are **reconciled** by one of three rules
+- the sources answering one aspect are **reconciled** by one of four rules
   (see [Reconciliation](#reconciliation) below);
 - the aspects are **combined** into the metric, equally weighted;
 - the metrics are **aggregated** into the dimension by importance (see
@@ -65,7 +65,7 @@ counts in both.
 | Metric | Aspects: sources |
 |---|---|
 | `input_formats`, `output_formats` | whether bio.tools lists any input (or output) format |
-| `package_availability` | **published package**: Bioconda and Debian Med (RSEc), OpenEBench packages, OpenSSF Scorecard · **packaging recipe**: conda recipe, Python packaging file |
+| `package_availability` | **published package** (weighted): Bioconda (RSEc) 0.15, Debian Med (RSEc) 0.15, OpenEBench packages 0.35, OpenSSF Scorecard 0.35 · **packaging recipe**: conda recipe (`meta.yaml`, `recipe.yaml`), language packaging file (e.g. `pyproject.toml`, R `DESCRIPTION`, `Project.toml`, `Cargo.toml`, `package.json`, `go.mod`, `pom.xml`, `*.gemspec`, `*.cabal`) |
 | `containerization` | shared with FAIRness |
 | `workflow_integration` | Galaxy (RSEc), Galaxy service link (bio.tools), Snakemake/Nextflow/CWL/WDL files |
 | `environment_files` | conda environment (`environment.yml` and variants, conda-lock, pixi, Snakemake `envs/`), other environment files (lock files such as `poetry.lock`, `uv.lock`, `renv.lock`, `Manifest.toml`, `package-lock.json`, `Cargo.lock`; Spack, Nix, Guix) |
@@ -132,12 +132,13 @@ reference points (e.g. at roughly the top 5-10%).
 
 ## Reconciliation
 
-Each question (aspect) reconciles its sources with one of three rules, chosen
+Each question (aspect) reconciles its sources with one of four rules, chosen
 by what the sources do:
 
 | Rule | When | How |
 |---|---|---|
-| **any** | The sources look in different places or at alternatives, e.g. Bioconda, Debian or PyPI for "published package", or a CITATION file or README section for "how to cite". One source's "no" says nothing about the others. | The highest answer: one source suffices. |
+| **any** | The sources look in different places or at alternatives, e.g. Galaxy or a workflow manager for "workflow integration", or a CITATION file or README section for "how to cite". One source's "no" says nothing about the others. | The highest answer: one source suffices. |
+| **weighted** | Alternatives that count by set weights, e.g. the sources of "published package". | The weighted mean of the sources with an answer; the weights of the others are renormalised, so a source that could not check does not lower the score. |
 | **evidence** | The sources examine the same thing, e.g. the repository's licence file, or its tests. A trusted source's "no" is real evidence against. | Accuracy-weighted voting (below). |
 | **priority** | One source measures directly, another reports a second-hand figure, e.g. issue close times from the repository's issues and from OpenEBench. | The first available, in order of preference. |
 
@@ -181,7 +182,8 @@ The questions using the **evidence** rule: licence declared (within the
 repository and within OpenEBench), open-source licence, per-file licensing,
 public repository, tests, releases, version numbers, contribution guidelines,
 CI configured, dependency management, and each publication's open-access
-status. All others use **any**, except issue close time (**priority**).
+status. All others use **any**, except published package (**weighted**) and
+issue close time (**priority**).
 
 ## Aggregation
 

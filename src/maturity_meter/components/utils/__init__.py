@@ -18,6 +18,7 @@ from .scaling import (
     reconcile_any,
     reconcile_evidence,
     reconcile_priority,
+    reconcile_weighted,
 )
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "reconcile_any",
     "reconcile_evidence",
     "reconcile_priority",
+    "reconcile_weighted",
     "resqui_verdict",
     "verdict_metric",
 ]

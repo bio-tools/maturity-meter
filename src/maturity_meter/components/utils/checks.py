@@ -3,11 +3,11 @@
 A metric is either a single question answered by several sources
 (:func:`verdict_metric`) or several distinct questions about one concept, its
 aspects (:func:`aspect_metric`). Each question reconciles its sources with one
-of three rules (see :data:`Rule`); aspects are combined with
+of four rules (see :data:`Rule`); aspects are combined with
 :func:`combine_aspects`.
 """
 
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -19,18 +19,22 @@ from maturity_meter.components.utils.scaling import (
     reconcile_any,
     reconcile_evidence,
     reconcile_priority,
+    reconcile_weighted,
 )
 from maturity_meter.components.utils.sources import has_file
 from maturity_meter.models import IngestedData, MetricResult
 
-Rule = Literal["evidence", "any", "priority"]
+Rule = Literal["evidence", "any", "weighted", "priority"]
 """How the sources of one question are reconciled.
 
 - ``"evidence"``: the sources examine the same thing (e.g. the repository's
   licence file), so they are weighed by the reliability of their kind with
   :func:`reconcile_evidence`; every source must be :class:`Evidence`.
 - ``"any"``: the sources look in different places or at alternatives (e.g.
-  Bioconda or PyPI), so one of them suffices: :func:`reconcile_any`.
+  Galaxy or a workflow manager), so one of them suffices: :func:`reconcile_any`.
+- ``"weighted"``: alternatives that count by set weights (e.g. the
+  registries of published packages): the weighted mean of the sources with
+  an answer, :func:`reconcile_weighted`; every source needs a weight.
 - ``"priority"``: the first available source, in the order given, e.g. a
   direct measurement before a second-hand figure: :func:`reconcile_priority`.
 """
@@ -141,15 +145,22 @@ def _value(finding: Finding) -> float | None:
     return finding
 
 
-def reconcile(findings: dict[str, Finding], rule: Rule) -> float | None:
+def reconcile(
+    findings: dict[str, Finding],
+    rule: Rule,
+    weights: Mapping[str, float] | None = None,
+) -> float | None:
     """Reconcile the sources of one question with ``rule`` (see :data:`Rule`).
 
     Parameters
     ----------
     findings : dict[str, Finding]
         Each source's answer, by source name.
-    rule : {"evidence", "any", "priority"}
+    rule : {"evidence", "any", "weighted", "priority"}
         How the answers are reconciled.
+    weights : mapping of str to float, optional
+        Each source's weight, by source name; only for the ``"weighted"``
+        rule, which needs one for every source.
 
     Returns
     -------
@@ -160,7 +171,14 @@ def reconcile(findings: dict[str, Finding], rule: Rule) -> float | None:
     ------
     TypeError
         If the ``"evidence"`` rule gets a source without a kind of source.
+    ValueError
+        If the weights do not match the rule: missing for a source of the
+        ``"weighted"`` rule, or given for another rule.
     """
+    if (rule == "weighted") != (weights is not None):
+        raise ValueError("weights go with, and only with, the weighted rule")
+    if weights is not None and set(weights) != set(findings):
+        raise ValueError("the weighted rule needs one weight per source")
     if rule == "evidence":
         evidence = []
         for source, finding in findings.items():
@@ -169,6 +187,8 @@ def reconcile(findings: dict[str, Finding], rule: Rule) -> float | None:
             evidence.append(finding)
         return reconcile_evidence(evidence)
     values = [_value(finding) for finding in findings.values()]
+    if weights is not None:
+        return reconcile_weighted(values, [weights[source] for source in findings])
     return reconcile_any(values) if rule == "any" else reconcile_priority(values)
 
 
@@ -188,8 +208,8 @@ def record_aspects() -> Iterator[list[dict[str, Any]]]:
     list of dict
         Filled with one entry per aspect: its ``name`` (empty for a
         single-question metric), ``rule`` and ``sources``, each source with
-        its ``name``, ``kind`` (None without one) and, for a pool, its own
-        ``sources``.
+        its ``name``, ``kind`` (None without one), ``weight`` (for the
+        weighted rule, else None) and, for a pool, its own ``sources``.
     """
     log: list[dict[str, Any]] = []
     token = _recorded.set(log)
@@ -199,25 +219,36 @@ def record_aspects() -> Iterator[list[dict[str, Any]]]:
         _recorded.reset(token)
 
 
-def _source_record(name: str, finding: Finding) -> dict[str, Any]:
+def _source_record(
+    name: str, finding: Finding, weight: float | None = None
+) -> dict[str, Any]:
     if isinstance(finding, Pool):
         return {
             "name": name,
             "kind": "pool",
+            "weight": weight,
             "sources": [_source_record(n, e) for n, e in finding.evidence.items()],
         }
     kind = finding.kind.value if isinstance(finding, Evidence) else None
-    return {"name": name, "kind": kind, "sources": []}
+    return {"name": name, "kind": kind, "weight": weight, "sources": []}
 
 
-def _record(name: str, rule: Rule, findings: dict[str, Finding]) -> None:
+def _record(
+    name: str,
+    rule: Rule,
+    findings: dict[str, Finding],
+    weights: Mapping[str, float] | None = None,
+) -> None:
     log = _recorded.get()
     if log is not None:
         log.append(
             {
                 "name": name,
                 "rule": rule,
-                "sources": [_source_record(n, f) for n, f in findings.items()],
+                "sources": [
+                    _source_record(n, f, (weights or {}).get(n))
+                    for n, f in findings.items()
+                ],
             }
         )
 
@@ -267,7 +298,8 @@ def verdict_metric(
     findings : dict[str, Finding]
         Each source's answer, by source name.
     rule : {"evidence", "any", "priority"}
-        How the answers are reconciled (see :data:`Rule`).
+        How the answers are reconciled (see :data:`Rule`); the weighted rule
+        is only available to an :class:`Aspect`.
     suggestion : str, optional
         Suggestion given when the answer scores below 0.5.
     missing : str
@@ -304,18 +336,22 @@ class Aspect:
         yes/no checks), or None when the source has no answer.
     suggestion : str, optional
         Suggestion given when the aspect scores below 0.5.
-    rule : {"evidence", "any", "priority"}, default="any"
+    rule : {"evidence", "any", "weighted", "priority"}, default="any"
         How the answers are reconciled (see :data:`Rule`).
+    weights : mapping of str to float, optional
+        Each source's weight, by source name; required for, and only for, the
+        ``"weighted"`` rule.
     """
 
     findings: dict[str, Finding]
     suggestion: str | None = None
     rule: Rule = "any"
+    weights: Mapping[str, float] | None = None
 
     @property
     def value(self) -> float | None:
         """The reconciled answer, or None if no source has one."""
-        return reconcile(self.findings, self.rule)
+        return reconcile(self.findings, self.rule, self.weights)
 
 
 def aspect_metric(
@@ -347,7 +383,7 @@ def aspect_metric(
         below 0.5.
     """
     for label, aspect in aspects.items():
-        _record(label, aspect.rule, aspect.findings)
+        _record(label, aspect.rule, aspect.findings, aspect.weights)
     values = {label: aspect.value for label, aspect in aspects.items()}
     value = combine_aspects(list(values.values()))
     if value is None:
