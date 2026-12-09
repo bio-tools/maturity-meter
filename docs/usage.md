@@ -462,8 +462,7 @@ The other keys are `openebench`, `quality_checks`, `rsec` and `code_metrics`
 (the repository is cloned once per evaluation, and only if `quality_checks`
 or `code_metrics` is not supplied). `europe_pmc` and
 `openalex` are keyed by DOI (in any common form): DOIs in `dois` without a
-supplied record are fetched, and supplied DOIs not in `dois` are kept. `edam`
-works the same way, keyed by EDAM format IRI.
+supplied record are fetched, and supplied DOIs not in `dois` are kept.
 
 ## Functions
 

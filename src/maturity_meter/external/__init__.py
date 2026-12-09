@@ -6,7 +6,6 @@ from .ingestors import (
     BiotoolsIngestor,
     CodeMetricsError,
     CodeMetricsIngestor,
-    EDAMIngestor,
     EuropePMCIngestor,
     EuropePMCNotFoundError,
     FairCheckerError,
@@ -18,7 +17,6 @@ from .ingestors import (
     ResquiError,
     ResquiIngestor,
     RSEcIngestor,
-    formats_in_biotools,
 )
 from .repository import CloneError, SharedClone, shared_clone
 
@@ -28,8 +26,6 @@ __all__ = [
     "shared_clone",
     "CodeMetricsError",
     "CodeMetricsIngestor",
-    "EDAMIngestor",
-    "formats_in_biotools",
     "EuropePMCIngestor",
     "EuropePMCNotFoundError",
     "FairCheckerError",

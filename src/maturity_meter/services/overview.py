@@ -97,11 +97,15 @@ def _short(qualified: str) -> str:
 
 
 def _source(source: SourceLineage) -> str:
-    """E.g. ``repository [GitHub/GitLab licence (repository), RSFC (...)]``."""
+    """E.g. ``repository [GitHub/GitLab licence (repository), RSFC (...)]``.
+
+    A weighted source shows its weight, e.g. ``OpenSSF Scorecard (0.35)``.
+    """
     if source.kind == "pool":
         inner = ", ".join(_source(s) for s in source.sources)
         return f"{source.name} [{inner}]"
-    return f"{source.name} ({source.kind})" if source.kind else source.name
+    details = [d for d in (source.kind, source.weight) if d is not None]
+    return f"{source.name} ({', '.join(map(str, details))})" if details else source.name
 
 
 def _aspects(metric: MetricLineage) -> str:

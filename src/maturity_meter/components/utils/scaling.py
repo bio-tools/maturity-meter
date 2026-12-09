@@ -3,9 +3,10 @@
 All scores are in [0, 1]. The scaling functions map one source's raw value
 onto [0, 1] before any reconciliation; each documents the reasoning and the
 reference it is anchored on. Reconciliation combines several sources'
-answers to one question, by one of three rules (evidence, any, priority).
-Aspects are combined equally weighted, and metrics are aggregated into their
-dimension by importance (see :mod:`~maturity_meter.components.utils.importance`).
+answers to one question, by one of four rules (evidence, any, weighted,
+priority). Aspects are combined equally weighted, and metrics are aggregated
+into their dimension by importance
+(see :mod:`~maturity_meter.components.utils.importance`).
 """
 
 import math
@@ -211,8 +212,8 @@ def reconcile_any(values: list[float | None]) -> float | None:
     """The best answer of several sources: any one of them suffices.
 
     Used when the sources look in different places or at alternatives (e.g.
-    Bioconda, Debian or PyPI for "published package"; a CITATION file or a
-    README section for "how to cite"), so one source's "no" says nothing
+    Galaxy or a workflow manager for "workflow integration"; a CITATION file
+    or a README section for "how to cite"), so one source's "no" says nothing
     about the others, and for citation counts, which databases undercount by
     different amounts (e.g. Martin-Martin et al. 2018).
 
@@ -228,6 +229,38 @@ def reconcile_any(values: list[float | None]) -> float | None:
     """
     available = [v for v in values if v is not None]
     return max(available) if available else None
+
+
+@role("reconciliation")
+def reconcile_weighted(
+    values: list[float | None], weights: list[float]
+) -> float | None:
+    """The weighted mean of the sources' answers, with set weights per source.
+
+    Used when the sources look at alternatives that the model weighs
+    differently (e.g. for "published package", OpenEBench and OpenSSF Scorecard
+    more than the Bioconda and Debian Med entries in RSEc). Sources without an
+    answer are left out and the weights of the others renormalised, so a
+    source that could not check lowers neither the score nor its share of the
+    others.
+
+    Parameters
+    ----------
+    values : list[float | None]
+        Each source's answer or score; None where a source has none.
+    weights : list[float]
+        Each source's weight, in the same order (positive).
+
+    Returns
+    -------
+    float | None
+        The weighted mean of the available values, or None if no source has
+        one.
+    """
+    available = [(w, v) for w, v in zip(weights, values, strict=True) if v is not None]
+    if not available:
+        return None
+    return sum(w * v for w, v in available) / sum(w for w, _ in available)
 
 
 @role("reconciliation")

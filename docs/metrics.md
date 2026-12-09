@@ -13,7 +13,7 @@ carry one. Each aspect is answered by every source that can:
 
 - each source's raw value is first **scaled** onto [0, 1] (see
   [Scaling](#scaling) below; yes/no answers are already 0 or 1);
-- the sources answering one aspect are **reconciled** by one of three rules
+- the sources answering one aspect are **reconciled** by one of four rules
   (see [Reconciliation](#reconciliation) below);
 - the aspects are **combined** into the metric, equally weighted;
 - the metrics are **aggregated** into the dimension by importance (see
@@ -58,16 +58,17 @@ counts in both.
 | `issue_tracking` | repository issue tracker, OpenEBench, bio.tools issue-tracker link |
 | `project_website` | repository homepage, GitHub Pages, bio.tools homepage, OpenEBench website check |
 | `contribution_and_governance` | **contribution guidelines**: CONTRIBUTING file, RSFC · **governance**: GOVERNANCE and CODE_OF_CONDUCT files · **communication channels**: RSFC, OpenEBench support e-mail, bio.tools forum/mailing-list links |
-| `containerization` | container definition, conda environment, BioContainers (RSEc), RSFC |
+| `containerization` | container definition, BioContainers (RSEc), RSFC |
 
 ### Compatibility
 
 | Metric | Aspects: sources |
 |---|---|
-| `input_formats`, `output_formats` | share of the bio.tools formats that are specific EDAM terms |
-| `package_availability` | **published package**: Bioconda and Debian Med (RSEc), OpenEBench packages, OpenSSF Scorecard · **packaging recipe**: conda recipe, Python packaging file |
+| `input_formats`, `output_formats` | whether bio.tools lists any input (or output) format |
+| `package_availability` | **published package** (weighted): Bioconda (RSEc) 0.15, Debian Med (RSEc) 0.15, OpenEBench packages 0.35, OpenSSF Scorecard 0.35 · **packaging recipe**: conda recipe (`meta.yaml`, `recipe.yaml`), language packaging file (e.g. `pyproject.toml`, R `DESCRIPTION`, `Project.toml`, `Cargo.toml`, `package.json`, `go.mod`, `pom.xml`, `*.gemspec`, `*.cabal`) |
 | `containerization` | shared with FAIRness |
 | `workflow_integration` | Galaxy (RSEc), Galaxy service link (bio.tools), Snakemake/Nextflow/CWL/WDL files |
+| `environment_files` | conda environment (`environment.yml` and variants, conda-lock, pixi, Snakemake `envs/`), other environment files (lock files such as `poetry.lock`, `uv.lock`, `renv.lock`, `Manifest.toml`, `package-lock.json`, `Cargo.lock`; Spack, Nix, Guix) |
 | `dependency_management` | OpenSSF Scorecard, Dependabot/Renovate configuration (shared with Security) |
 
 ### Maintainability
@@ -127,17 +128,17 @@ reference points (e.g. at roughly the top 5-10%).
 | Contributor diversity (inverse Simpson index D) | `1 - 1/D` (Gini-Simpson index) | The probability that two random commits are by different people: 0 for one developer, 0.5 for two equal ones. |
 | Average cyclomatic complexity | 1 at 1, 0 at 10, linear | 10 per function is McCabe's and NIST's recommended maximum; an average at that maximum scores 0. |
 | Duplicated code (%) | 1 up to 3%, 0 at 100%, linear | SonarQube's recommended quality gate ("Sonar way") allows at most [3% duplicated lines](https://docs.sonarsource.com/sonarqube-server/2025.3/quality-standards-administration/managing-quality-gates/introduction-to-quality-gates). |
-| Share of EDAM leaf formats | used as is | Already a share in [0, 1]. |
 | FAIR-Checker scores | NO 0, WEAK 0.5, STRONG 1 | FAIR-Checker's own three levels. |
 
 ## Reconciliation
 
-Each question (aspect) reconciles its sources with one of three rules, chosen
+Each question (aspect) reconciles its sources with one of four rules, chosen
 by what the sources do:
 
 | Rule | When | How |
 |---|---|---|
-| **any** | The sources look in different places or at alternatives, e.g. Bioconda, Debian or PyPI for "published package", or a CITATION file or README section for "how to cite". One source's "no" says nothing about the others. | The highest answer: one source suffices. |
+| **any** | The sources look in different places or at alternatives, e.g. Galaxy or a workflow manager for "workflow integration", or a CITATION file or README section for "how to cite". One source's "no" says nothing about the others. | The highest answer: one source suffices. |
+| **weighted** | Alternatives that count by set weights, e.g. the sources of "published package". | The weighted mean of the sources with an answer; the weights of the others are renormalised, so a source that could not check does not lower the score. |
 | **evidence** | The sources examine the same thing, e.g. the repository's licence file, or its tests. A trusted source's "no" is real evidence against. | Accuracy-weighted voting (below). |
 | **priority** | One source measures directly, another reports a second-hand figure, e.g. issue close times from the repository's issues and from OpenEBench. | The first available, in order of preference. |
 
@@ -181,7 +182,8 @@ The questions using the **evidence** rule: licence declared (within the
 repository and within OpenEBench), open-source licence, per-file licensing,
 public repository, tests, releases, version numbers, contribution guidelines,
 CI configured, dependency management, and each publication's open-access
-status. All others use **any**, except issue close time (**priority**).
+status. All others use **any**, except published package (**weighted**) and
+issue close time (**priority**).
 
 ## Aggregation
 
@@ -201,7 +203,7 @@ dimension, which is its weight:
 | Dimension | Essential | Important | Supporting |
 |---|---|---|---|
 | FAIRness | `licensing`, `source_availability`, `documentation` | `persistent_identifier`, `releases_and_versioning`, `machine_readable_metadata`, `registry_listing`, `citation_and_credit`, `installation_instructions`, `software_tests` | `source_archival`, `binary_distribution`, `publications`, `issue_tracking`, `project_website`, `contribution_and_governance`, `containerization` |
-| Compatibility | — | `input_formats`, `output_formats`, `package_availability`, `containerization` | `workflow_integration`, `dependency_management` |
+| Compatibility | — | `input_formats`, `output_formats`, `package_availability`, `containerization`, `environment_files` | `workflow_integration`, `dependency_management` |
 | Maintainability | — | `continuous_integration`, `releases_and_versioning`, `requirements_specified` | `avg_ccn`, `duplicate_rate`, `linting` |
 | Scientific impact | — | `fwci`, `citation_count` | `star_count`, `fork_count` |
 | Security | `vulnerability_management` | `change_control`, `repository_hygiene`, `dependency_management` | `security_testing` |

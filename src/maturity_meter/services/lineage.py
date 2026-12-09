@@ -48,12 +48,15 @@ class SourceLineage(BaseModel):
     kind : str | None
         Kind of source, which sets its reliability (e.g. ``"repository"``), or
         ``"pool"`` for several sources weighed together; None if untyped.
+    weight : float | None
+        The source's weight, for the ``"weighted"`` rule; None otherwise.
     sources : list[SourceLineage]
         The pooled sources, for a pool.
     """
 
     name: str
     kind: str | None = None
+    weight: float | None = None
     sources: list["SourceLineage"] = Field(default_factory=list)
 
 
@@ -65,7 +68,8 @@ class AspectLineage(BaseModel):
     name : str
         Aspect name; empty for a metric that answers a single question.
     rule : str
-        Reconciliation rule: ``"evidence"``, ``"any"`` or ``"priority"``.
+        Reconciliation rule: ``"evidence"``, ``"any"``, ``"weighted"`` or
+        ``"priority"``.
     sources : list[SourceLineage]
         The sources answering it.
     """
@@ -205,8 +209,8 @@ class _RecordingDict(dict[str, Any]):
         """Path of ``key``; identifier-like keys collapse to ``[*]``.
 
         Keys containing ``/`` or ``:`` (DOIs, IRIs, URLs) identify one item of
-        a per-item mapping, so ``edam.get(iri)`` is recorded like iterating
-        ``edam``, not as one path per IRI.
+        a per-item mapping, so ``openalex.get(doi)`` is recorded like iterating
+        ``openalex``, not as one path per DOI.
         """
         text = str(key)
         if "/" in text or ":" in text:

@@ -70,9 +70,9 @@ class SuppliedData(BaseModel):
     Values use the raw shapes the ingestors return. Whatever is supplied is
     used as-is; whatever is missing is fetched. For the per-DOI sources this
     holds per DOI: DOIs in ``dois`` without a supplied record are fetched, and
-    supplied DOIs that are not in ``dois`` are kept. ``edam`` works the same
-    per format IRI. A file saved with :meth:`IngestedData.save` can be
-    supplied as-is; its ``request`` is ignored.
+    supplied DOIs that are not in ``dois`` are kept. A file saved with
+    :meth:`IngestedData.save` can be supplied as-is; its ``request`` is ignored,
+    and so is the ``edam`` source of older files, which is no longer used.
 
     Parameters
     ----------
@@ -82,8 +82,6 @@ class SuppliedData(BaseModel):
         Raw FAIR-Checker JSON-LD assessment, or ``None`` to fetch it.
     europe_pmc, openalex : dict[str, dict | None]
         Records keyed by DOI (bare, ``doi:...`` or doi.org URL).
-    edam : dict[str, dict | None]
-        EDAM terms keyed by format IRI.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -97,12 +95,14 @@ class SuppliedData(BaseModel):
     code_metrics: dict[str, Any] | None = None
     europe_pmc: dict[str, dict[str, Any] | None] = Field(default_factory=dict)
     openalex: dict[str, dict[str, Any] | None] = Field(default_factory=dict)
-    edam: dict[str, dict[str, Any] | None] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
     def drop_request(cls, value: Any) -> Any:
         """Accept a saved :class:`IngestedData` file by ignoring its request.
+
+        Older files also hold EDAM terms (``edam``), which are no longer used
+        and are ignored too.
 
         Parameters
         ----------
@@ -112,10 +112,10 @@ class SuppliedData(BaseModel):
         Returns
         -------
         Any
-            The input without a top-level ``request`` key.
+            The input without top-level ``request`` and ``edam`` keys.
         """
-        if isinstance(value, dict) and "request" in value:
-            return {k: v for k, v in value.items() if k != "request"}
+        if isinstance(value, dict):
+            return {k: v for k, v in value.items() if k not in ("request", "edam")}
         return value
 
     @field_validator("europe_pmc", "openalex")
@@ -430,9 +430,6 @@ class IngestedData:
         Europe PMC record per DOI.
     openalex : dict[str, dict[str, Any] | None]
         OpenAlex work per DOI.
-    edam : dict[str, dict[str, Any] | None]
-        EDAM term (label, ``has_children``, ``is_obsolete``) per format IRI
-        used in the bio.tools entry.
     """
 
     request: ResolvedRequest
@@ -445,7 +442,6 @@ class IngestedData:
     code_metrics: dict[str, Any] | None = None
     europe_pmc: dict[str, dict[str, Any] | None] = field(default_factory=dict)
     openalex: dict[str, dict[str, Any] | None] = field(default_factory=dict)
-    edam: dict[str, dict[str, Any] | None] = field(default_factory=dict)
 
     def to_json(self) -> str:
         """Serialize the data as indented JSON.

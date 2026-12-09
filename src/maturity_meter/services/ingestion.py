@@ -20,7 +20,6 @@ from maturity_meter.external import (
     CloneError,
     CodeMetricsError,
     CodeMetricsIngestor,
-    EDAMIngestor,
     EuropePMCIngestor,
     EuropePMCNotFoundError,
     FairCheckerError,
@@ -33,7 +32,6 @@ from maturity_meter.external import (
     ResquiIngestor,
     RSEcIngestor,
     SharedClone,
-    formats_in_biotools,
     shared_clone,
 )
 from maturity_meter.external.http import shared_client
@@ -360,16 +358,6 @@ async def _ingest(request: ResolvedRequest, clone: SharedClone) -> IngestedData:
         *europe_pmc_data,
     ) = optional_sources
 
-    # EDAM terms describe the bio.tools entry's formats, so they need it first.
-    # As with DOIs, only formats without a supplied term are looked up.
-    missing_edam = [
-        iri for iri in formats_in_biotools(biotools_data) if iri not in supplied.edam
-    ]
-    edam_data = (
-        await _optional("EDAM", EDAMIngestor(missing_edam).fetch())
-        if missing_edam
-        else None
-    )
     return IngestedData(
         request=request,
         repository=repository,
@@ -384,5 +372,4 @@ async def _ingest(request: ResolvedRequest, clone: SharedClone) -> IngestedData:
             **supplied.europe_pmc,
         },
         openalex={**(openalex_data or {}), **supplied.openalex},
-        edam={**(edam_data or {}), **supplied.edam},
     )

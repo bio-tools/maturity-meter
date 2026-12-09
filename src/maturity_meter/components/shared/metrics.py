@@ -190,12 +190,12 @@ def contribution_and_governance(data: IngestedData) -> MetricResult:
 
 
 def containerization(data: IngestedData) -> MetricResult:
-    """Whether the software can run in a container or isolated environment.
+    """Whether the software can run in a container.
 
     Sources (any one suffices): container definitions (Dockerfile,
-    Containerfile, Singularity),
-    conda environment files, BioContainers (RSEc), and RSFC's
-    ``software_is_containerized`` check.
+    Containerfile, Singularity, Apptainer), BioContainers (RSEc), and RSFC's
+    ``software_is_containerized`` check. A conda environment file is not a
+    container, so it does not count.
 
     Parameters
     ----------
@@ -219,14 +219,11 @@ def containerization(data: IngestedData) -> MetricResult:
                     or file_name(f) == "apptainer.def"
                 ),
             ),
-            "conda environment": has_file(
-                data, lambda f: file_name(f) in ("environment.yml", "environment.yaml")
-            ),
             "BioContainers (RSEc)": rsec_has(
                 data, lambda n: n.endswith("biocontainers.yaml")
             ),
             "RSFC": resqui_verdict(data, "software_is_containerized"),
         },
         rule="any",
-        suggestion="Provide a Dockerfile or a conda environment file.",
+        suggestion="Provide a container definition (e.g. a Dockerfile).",
     )

@@ -599,13 +599,6 @@
       }
     }
   },
-  "edam": {
-    "http://edamontology.org/format_1929": {
-      "label": "FASTA",
-      "has_children": false,
-      "is_obsolete": false
-    }
-  },
   "fair_checker": [
     {
       "@id": "https://w3id.org/fairchecker/eval/probe0",

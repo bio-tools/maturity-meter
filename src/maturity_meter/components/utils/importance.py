@@ -65,6 +65,8 @@ IMPORTANCE: dict[str, dict[str, Tier]] = {
         "output_formats": Tier.IMPORTANT,
         "package_availability": Tier.IMPORTANT,
         "containerization": Tier.IMPORTANT,
+        # A defined environment lets the tool be installed next to others.
+        "environment_files": Tier.IMPORTANT,
         # "maybe" in the guide.
         "workflow_integration": Tier.SUPPORTING,
         # Keeps dependencies current rather than making the tool fit others.
